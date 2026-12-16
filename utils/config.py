@@ -21,7 +21,8 @@ def _default_browsers_path() -> None:
     if os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip():
         return
     candidate = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "ms-playwright")
-    if os.path.isdir(candidate):
+    # only when a browser is really installed there: an emptied folder must not hide Playwright's default location
+    if os.path.isdir(candidate) and any(n.startswith(("chromium", "chrome")) for n in os.listdir(candidate)):
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = candidate
 
 
@@ -69,8 +70,8 @@ SUPPORTED_PROVIDERS = {
                  "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-5-mini", "gpt-5", "gpt-4-turbo", "o1-mini", "o3-mini"]},
     "deepseek":  {"env": "DEEPSEEK_API_KEY",  "model_env": "DEEPSEEK_MODEL",  "label": "DeepSeek",          "placeholder": "sk-...", "help": "platform.deepseek.com/api_keys", "prefix": "sk-", "default_model": "deepseek-chat",
                  "models": ["deepseek-chat", "deepseek-reasoner"]},
-    "anthropic": {"env": "ANTHROPIC_API_KEY", "model_env": "ANTHROPIC_MODEL", "label": "Anthropic Claude",  "placeholder": "sk-ant-...", "help": "console.anthropic.com/settings/keys", "prefix": "sk-ant-", "default_model": "claude-sonnet-4-20250514",
-                 "models": ["claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]},
+    "anthropic": {"env": "ANTHROPIC_API_KEY", "model_env": "ANTHROPIC_MODEL", "label": "Anthropic Claude",  "placeholder": "sk-ant-...", "help": "console.anthropic.com/settings/keys", "prefix": "sk-ant-", "default_model": "claude-haiku-5-5",
+                 "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-4-20250514"]},
     "mistral":   {"env": "MISTRAL_API_KEY",   "model_env": "MISTRAL_MODEL",   "label": "Mistral AI",        "placeholder": "xxx...", "help": "console.mistral.ai/api-keys", "prefix": "", "default_model": "mistral-small-latest",
                  "models": ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest", "open-mistral-7b", "open-mixtral-8x7b"]},
     "cohere":    {"env": "COHERE_API_KEY",    "model_env": "COHERE_MODEL",    "label": "Cohere",            "placeholder": "xxx...", "help": "dashboard.cohere.com/api-keys", "prefix": "", "default_model": "command-r-plus",

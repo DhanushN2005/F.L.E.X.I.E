@@ -97,3 +97,21 @@ def test_agent_context_includes_recent_actions():
     s.record("search for lofi beats", "search", True, "x")
     orch = SimpleNamespace(convo=s, ctx=SimpleNamespace(last_spoken="", current_topic=None, last_query=None, last_response=None))
     assert "Recent actions" in _context_text(orch)
+
+
+# ───────────── "a little more" / "a bit less" after a volume or brightness change ─────────────
+def test_relative_follow_ups_after_media():
+    from core.conversation_state import ConversationState
+    cs = ConversationState()
+    cs.record("turn the volume up", "media", True, "ok")
+    assert cs.resolve("a little more") == "volume up"
+    assert cs.resolve("a bit less") == "volume down"
+    cs.record("dim the screen brightness", "media", True, "ok")
+    assert cs.resolve("more") == "decrease brightness"
+
+
+def test_relative_follow_up_needs_a_media_turn():
+    from core.conversation_state import ConversationState
+    cs = ConversationState()
+    cs.record("what's the weather", "weather", True, "sunny")
+    assert cs.resolve("a little more") == "a little more"

@@ -63,6 +63,13 @@ def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subc
             return False                               # chat: the normal path answers; exact: the keyword path runs
     use, reason = should_use_agent(c, intent, confidence, is_subcommand, depth, source, mode=mode,
                                    have_brain=getattr(orch, "brain", None) is not None)
+    if not use and not is_subcommand and depth == 0 and mode != "off" and intent != "interactive_mode":
+        try:
+            from core.ui import mode as ui_mode
+            if ui_mode.wants_ui(orch, c):              # interactive mode: "click save" means the window in front
+                use, reason = True, "interactive mode"
+        except Exception:  # noqa: BLE001
+            pass
     if forced is not None and not use and reason.startswith("exact"):
         use, reason = True, f"laya: {forced.why}"      # Laya overrides "exact" when it disagrees or abstains on a risky one
     if not use:

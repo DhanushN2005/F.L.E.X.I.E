@@ -671,6 +671,9 @@ NL_OVERRIDES.insert(0, (r"\b(?:analy[sz]e|summari[sz]e|explain|translate)\s+(?:m
 # "explain this folder" / "what is this directory": the folder explainer, not a web search for the words.
 NL_OVERRIDES.insert(0, (r"^\s*(?:please\s+)?(?:explain|describe|summari[sz]e|what(?:'s|\s+is)(?:\s+in)?)\s+"
                         r"(?:this|the\s+current|my\s+current)\s+(?:folder|directory)\b", "dev_explain", 0.96))
+# "close google chrome" / "open google chrome": the app, not a web search for "google"
+NL_OVERRIDES.insert(0, (r"^\s*(?:please\s+)?(?:open|launch|start|close|quit|exit|kill)\s+(?:the\s+|my\s+)?google\s+chrome"
+                        r"(?:\s+(?:browser|app|window|windows))?\s*$", "app_op", 0.97))
 _NL_COMPILED =[(re.compile(p, re.IGNORECASE), i, c) for p, i, c in NL_OVERRIDES]
 _TYPO_KEYS = list(TYPO_MAP.keys())
 _TYPO_MAXLEN = max(map(len, _TYPO_KEYS))

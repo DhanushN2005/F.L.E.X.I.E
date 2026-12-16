@@ -1050,6 +1050,15 @@ class VoiceInterface:
                          + ("Invoking local ASR (FLEXIE_STT=local)." if local_stt else "Invoking Google ASR."))
             self.send_to_ui("STATE", "THINKING")
 
+            # Silence gate: a recording with no loud-enough moment is never sent to a speech service
+            try:
+                if sample_width == 2 and not offline_speech.heard_speech(bytes(audio_buffer), sample_rate):
+                    logging.info("VAD [Rejected]: recording is silence, not transcribed")
+                    self.send_to_ui("STATE", "IDLE")
+                    return ""
+            except Exception as _e:  # noqa: BLE001 - the gate is an optimisation only
+                logging.debug("silence gate skipped: %s", _e)
+
             # ASR recognition call
             audio_data = sr.AudioData(bytes(audio_buffer), sample_rate, sample_width)
 
@@ -1070,7 +1079,7 @@ class VoiceInterface:
                 try:
                     with self._asr_lock:
                         text = self.recognizer.recognize_google(audio_data, language=self.lang)
-                    recognized_text = text.lower().strip()
+                    recognized_text = offline_speech.clean_transcript(text)     # drops "[music]", "(cough)" tags
                     logging.info(f"VAD [Recognized Online]: \"{recognized_text}\"")
                     self._asr_fail_count = 0  # reset failure streak
                 except Exception as online_err:

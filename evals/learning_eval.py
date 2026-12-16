@@ -43,7 +43,7 @@ def run() -> int:
         learning = Learning(shell, LearningStore(str(Path(tmp) / "learning.db")))
         resolve = _orch(learning, router)
         before_wrong = after_right = capped = leaked = 0
-        failures = []
+        failures, already = [], []
         for c in cases:
             intent, _conf, _auth = resolve(c["phrase"])
             wrong_before = intent != c["expected"]
@@ -56,7 +56,9 @@ def run() -> int:
             right = intent == c["expected"]
             after_right += right
             capped += (conf <= policy.MAX_CONFIDENCE and not authoritative)
-            if not right or not wrong_before:
+            if not wrong_before:
+                already.append(c["phrase"])                                       # the router learned it by itself since
+            if not right:
                 failures.append({"phrase": c["phrase"], "expected": c["expected"], "before": c["router_before"], "after": intent})
         for c in cases[:5]:                                                       # an unrelated phrase must not be pulled in
             other, _, _ = resolve("open the settings window and read it twice")
@@ -66,13 +68,17 @@ def run() -> int:
     n = len(cases)
     print(f"learning eval: {n} cases")
     print(f"  wrong before learning : {before_wrong}/{n}")
+    if already:
+        print(f"  now understood without learning (router improved): {len(already)}: {already}")
     print(f"  right after learning  : {after_right}/{n}")
     print(f"  confidence <= 0.9 and not authoritative: {capped}/{n}")
     print(f"  unrelated phrase pulled to a learned route: {leaked}")
     for f in failures:
         print("  FAIL", f)
     policy.set_mode("shadow")
-    return 0 if (before_wrong == n and after_right == n and capped == n and not leaked) else 1
+    # Cases the router now understands on its own are not failures; every correction must still be learned, stay
+    # advisory (capped) and never leak.
+    return 0 if (before_wrong + len(already) == n and after_right == n and capped == n and not leaked) else 1
 
 
 if __name__ == "__main__":

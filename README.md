@@ -90,6 +90,43 @@ shapes, molecules from PubChem) runs on the keyword router alone. Chat, writing,
 
 ---
 
+## Two modes: normal and interactive
+
+| | Normal mode (default) | Interactive mode |
+|---|---|---|
+| Start / stop | always on | "start interactive mode" / "stop interactive mode" |
+| Understands you with | keyword router + synonym second chance, the cloud agent for loose wording, the offline translator (shadow or on) | the same, plus everything about "the window in front" goes to the agent |
+| Acts through | Flexie's commands (apps, files, media, mail, calendar, web, 3D...) | those commands **and** the controls of the window in front: it lists every button, field, tab and link with a number (Windows UI Automation) and presses, types, selects, scrolls; if an item is not in that list (a web page in your own Chrome, a canvas app) it finds it on a screenshot and moves the **real mouse pointer** there |
+| Safety | danger gate, confirmations, injection checks | the same, plus: your own mouse or keyboard pauses it for 2 s, **Esc twice** stops it, a button that can send / delete / pay / sign in is confirmed first, password fields are never typed into, and after a mail or page tried to give orders every press is refused |
+| Extra RAM | none | none (screenshots go to the vision model only for the pointer fallback) |
+
+Inside interactive mode (each "start ... / stop ..."):
+
+| Mode | What it does |
+|---|---|
+| **guide mode** | shows where to click (a green frame and the pointer) and tells you what to type; never acts |
+| **private mode** | only the app in front is captured; every other window is blacked out before a screenshot leaves the PC, and window titles are hidden |
+| **background mode** | uses the app's controls directly, never your mouse or keyboard, so you keep working |
+| **dry run** | shows (blue frame) and says what it would do; clicks and types nothing |
+
+An orange frame marks the control just before Flexie uses it. Each step the agent sees the control list **and** a
+fresh screenshot (Freefall's design) and is told after every action whether the screen changed. Apps listed in
+`FLEXIE_UI_EXCLUDE` (default: KeePass, 1Password, Bitwarden, LastPass, Dashlane) are never read, captured or used.
+Per-app notes: "in outlook, always sign emails as Best, Dhanush" is followed in Outlook only ("my outlook notes",
+"forget my outlook notes").
+
+Settings: `FLEXIE_UI_SCREEN=off` (no screenshots, control lists only), `FLEXIE_UI_PRIVATE=1` /
+`FLEXIE_UI_BACKGROUND=1` (start in that mode), `FLEXIE_UI_EXCLUDE=...`, `FLEXIE_UI_OVERLAY=off`.
+
+Examples in interactive mode: "click reload", "type laptops in the search box and press enter", "check the remember me
+box", "open the second google account" (Gmail `/u/1/`), "click the blue Compose button", "scroll down a bit".
+
+Calendar (both modes): "move my meeting with Ravi to 6 pm", "rename my 5 pm meeting to design review", "delete the
+dentist appointment" are read back and happen only after **"confirm change"** ("keep it" drops the change).
+
+Ideas and parts of the rules in `core/ui/` are adapted from [Freefall](https://github.com/walidboulanouar/freefall)
+(MIT licence).
+
 ## Web Dashboard
 
 Say **"open web ui"** (or press the dashboard button on the floating orb). It opens `http://localhost:8766` and talks

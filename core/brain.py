@@ -501,7 +501,7 @@ class Brain:
     def _ask_anthropic(self, prompt: str, sys_p: str, history=None, max_tokens: int | None = None) -> str | None:
         if not self.anthropic_client:
             return None
-        anthropic_model = getattr(Config, 'ANTHROPIC_MODEL', 'claude-sonnet-4-20250514')
+        anthropic_model = getattr(Config, 'ANTHROPIC_MODEL', 'claude-haiku-5-5')
         fb = self._fallback()
         admitted, why = fb.admit("anthropic", anthropic_model)
         if not admitted:
@@ -833,7 +833,7 @@ class Brain:
                 chain.append(("gemini", g_call))
             if getattr(self, "anthropic_client", None):
                 a_call = lambda: self._ask_anthropic(prompt, sys_p, history, max_tokens)  # noqa: E731
-                a_call.fb_model = getattr(Config, 'ANTHROPIC_MODEL', 'claude-sonnet-4-20250514')
+                a_call.fb_model = getattr(Config, 'ANTHROPIC_MODEL', 'claude-haiku-5-5')
                 chain.append(("anthropic", a_call))
 
             if img_path:

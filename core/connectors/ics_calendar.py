@@ -258,6 +258,34 @@ class IcsCalendar:
         return ev
 
 
+    def _rewrite(self, keep) -> None:
+        """Write the calendar back with ``keep(event) -> CalEvent | None`` applied to every event (None drops it)."""
+        events = []
+        for e in self.all_events():
+            k = keep(e)
+            if k is not None:
+                events.append(k)
+        body = list(_HEADER)
+        for e in events:
+            body.extend(event_to_ics(e))
+        body.append("END:VCALENDAR")
+        self._write("\r\n".join(ln for raw in body for ln in _fold(raw)) + "\r\n")
+
+    def update_event(self, ev: CalEvent) -> CalEvent:
+        """Replace the event with the same uid. Raises KeyError when it is not in the calendar."""
+        with self._lock:
+            if not any(e.uid == ev.uid for e in self.all_events()):
+                raise KeyError(ev.uid)
+            self._rewrite(lambda e: ev if e.uid == ev.uid else e)
+        return ev
+
+    def delete_event(self, ev: CalEvent) -> None:
+        with self._lock:
+            if not any(e.uid == ev.uid for e in self.all_events()):
+                raise KeyError(ev.uid)
+            self._rewrite(lambda e: None if e.uid == ev.uid else e)
+
+
 def day_bounds(d: date) -> tuple[datetime, datetime]:
     start = datetime.combine(d, dtime.min)
     return start, start + timedelta(days=1)

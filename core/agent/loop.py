@@ -353,6 +353,30 @@ def _system_prompt(query: str) -> str:
 def _ask_model(orch, brain, prompt: str, query: str = "") -> str | None:
     system = _system_prompt(query)
     try:
+        from core.ui import mode as ui_mode
+        if ui_mode.active(orch):
+            system += ui_mode.PROMPT_RULES + ui_mode.app_notes_text()
+    except Exception:  # noqa: BLE001
+        pass
+    image = ""
+    try:
+        from core.ui import mode as ui_mode
+        image = ui_mode.frame_for_agent(orch) if ui_mode.active(orch) else ""
+    except Exception:  # noqa: BLE001
+        image = ""
+    if image:
+        # Interactive mode: like Freefall, the model plans from the current screen and the control table together.
+        # A vision model that does not answer is skipped for two minutes and the table alone is used.
+        try:
+            reply = brain.ask(prompt, img_path=image, system_override=system, use_rag=False, max_tokens=500,
+                              expect_json=True, validate=lambda t: parse_action(t) is not None,
+                              skip_local=True)
+            if isinstance(reply, str) and parse_action(reply) is not None:
+                return reply
+        except Exception as e:  # noqa: BLE001
+            logger.info("vision step failed (%s); continuing with the control table", type(e).__name__)
+        ui_mode.vision_failed(orch)
+    try:
         reply = brain.ask(prompt, system_override=system, use_rag=False, max_tokens=500,
                           expect_json=True, validate=lambda t: parse_action(t) is not None,
                           skip_local=_cloud_first())
@@ -371,6 +395,12 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
     if brain is None:
         return AgentResult(False, "no_brain")
     tools = tools or build_tools()
+    try:
+        from core.ui import mode as ui_mode
+        if ui_mode.active(orch):
+            tools = {**tools, **{t.name: t for t in ui_mode.tools()}}
+    except Exception:  # noqa: BLE001
+        pass
     transcript = list(transcript or [])
     if not transcript:
         transcript.append(f"USER: {text}")

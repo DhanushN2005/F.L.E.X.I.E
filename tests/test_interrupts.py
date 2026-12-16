@@ -176,3 +176,33 @@ def test_router_sends_send_it_to_mail_send_pending():
     r = IntentRouter()
     for phrase in ("send it", "confirm send the mail", "send the mail"):
         assert r.route(phrase)[0] == "mail_send_pending", phrase
+
+
+# ───────────── multilingual stop words, noise tags, silence gate (Freefall-inspired) ─────────────
+import pytest as _pt  # noqa: E402
+
+from interface import offline_speech as _os  # noqa: E402
+
+
+@_pt.mark.parametrize("text", ["ruko", "bas", "chup", "para", "arrête", "stopp"])
+def test_stop_in_other_languages(text):
+    assert classify_interrupt(text) is not None
+
+
+@_pt.mark.parametrize("text", ["bas ka time table", "para que sirve esto", "ruko timer"])
+def test_foreign_stop_word_in_a_sentence_is_not_a_stop(text):
+    assert classify_interrupt(text) is None
+
+
+def test_noise_tags_are_dropped():
+    assert _os.clean_transcript("[BLANK_AUDIO]") == ""
+    assert _os.clean_transcript("(coughing) open chrome ♪") == "open chrome"
+
+
+def test_silence_is_not_speech():
+    import numpy as np
+    rate = 16000
+    silence = np.zeros(rate, dtype=np.int16).tobytes()
+    tone = (np.sin(np.arange(rate) / 8) * 6000).astype(np.int16).tobytes()
+    assert not _os.heard_speech(silence, rate)
+    assert _os.heard_speech(tone, rate)

@@ -22,7 +22,11 @@ from typing import NamedTuple
 logger = logging.getLogger("Flexie.Interrupts")
 
 # Words that mean "stop what you are doing / saying".
-STOP_WORDS = frozenset({"stop", "halt", "quiet", "silence", "silent", "enough", "shush", "hush", "shutup"})
+STOP_WORDS = frozenset({"stop", "halt", "quiet", "silence", "silent", "enough", "shush", "hush", "shutup",
+                        # other languages, as whole utterances only ("stop the timer" stays a task): Hindi / Hinglish,
+                        # Spanish, French, German, Portuguese, Italian
+                        "ruko", "rukho", "bas", "chup", "chupkar", "रुको", "बस", "चुप", "para", "basta", "detente",
+                        "arrête", "arrete", "stopp", "pare", "ferma", "zitto"})
 # Words that say WHAT to stop: talking, reading out an answer...
 SPEECH_WORDS = frozenset({
     "telling", "talking", "speaking", "reading", "saying", "going", "yapping", "rambling", "narrating", "answering",
@@ -46,7 +50,7 @@ class Interrupt(NamedTuple):
 
 
 def _tokens(text: str) -> list[str]:
-    cleaned = re.sub(r"[^a-z0-9' ]+", " ", (text or "").lower())
+    cleaned = re.sub(r"[^\w' ]+", " ", (text or "").lower())        # \w keeps "arrête" and Devanagari letters
     return [t for t in cleaned.split() if t]
 
 

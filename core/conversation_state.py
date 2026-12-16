@@ -28,6 +28,16 @@ _TOO = re.compile(r"^\s*(?:and\s+|also\s+|then\s+)?(?:(?:in|on|at|from|for)\s+)?
 _ALSO = re.compile(r"^\s*(?:also|and)\s+(?:(?:in|on|at|from|for)\s+)?(?P<x>[\w][\w .'&-]{1,40}?)\W*$", re.I)
 _ABOUT = re.compile(r"^\s*(?:and\s+)?(?:what|how)\s+about\s+(?:in\s+|for\s+)?(?P<x>[\w][\w .'&-]{1,40}?)\W*$", re.I)
 _AGAIN = re.compile(r"^\s*(?:please\s+)?(?:do\s+(?:that|it)\s+again|again|repeat\s+(?:that|it)|one\s+more\s+time|once\s+more)\W*$", re.I)
+# Relative follow-ups after a volume / brightness change (adapted from Freefall's "again" / "a little more"):
+_MORE = re.compile(r"^\s*(?:a\s+(?:little|bit|tad)\s+|little\s+|bit\s+|slightly\s+)?(?:more|further|higher|up)"
+                   r"(?:\s+please)?\W*$", re.I)
+_LESS = re.compile(r"^\s*(?:a\s+(?:little|bit|tad)\s+|little\s+|bit\s+|slightly\s+)?(?:less|lower|down|back)"
+                   r"(?:\s+please)?\W*$", re.I)
+_RELATIVE = (("volume", "volume up", "volume down"), ("louder", "volume up", "volume down"),
+             ("quieter", "volume down", "volume up"), ("softer", "volume down", "volume up"),
+             ("brighter", "increase brightness", "decrease brightness"),
+             ("dimmer", "decrease brightness", "increase brightness"), ("brightness", "increase brightness",
+                                                                         "decrease brightness"))
 _ANOTHER = re.compile(r"^\s*(?:another(?:\s+one)?|one\s+more|more|next\s+one|give\s+me\s+another)\W*$", re.I)
 
 
@@ -35,6 +45,19 @@ _ANOTHER = re.compile(r"^\s*(?:another(?:\s+one)?|one\s+more|more|next\s+one|giv
 _OWN_VERB = re.compile(r"^\s*(?:please\s+)?(?:open|close|launch|start|stop|play|pause|turn|set|mute|unmute|send|email|mail|call|"
                        r"tell|read|show|take|create|make|delete|remove|install|lock|restart|shut|schedule|remind|run|go\s+to)\b"
                        r"|\b(?:jokes?|quotes?|riddle|fact)\b", re.I)
+
+
+def _relative(prev_cmd: str, more: bool) -> str | None:
+    """'a little more' after 'turn it up' -> 'volume up'; 'a bit less' -> 'volume down'. None when unclear."""
+    low = (prev_cmd or "").lower()
+    down = bool(re.search(r"\b(?:down|lower|decrease|reduce|quieter|softer|dimmer|dim)\b", low))
+    for word, up_cmd, down_cmd in _RELATIVE:
+        if word in low:
+            same, other = (down_cmd, up_cmd) if (down or word in ("quieter", "softer", "dimmer")) else (up_cmd, down_cmd)
+            if word in ("quieter", "softer", "dimmer"):
+                same, other = up_cmd, down_cmd
+            return same if more else other
+    return None
 
 
 def _is_own_command(x: str) -> bool:
@@ -127,6 +150,8 @@ class ConversationState:
                 new = f"search for {x}"
         elif _AGAIN.match(text) and prev["intent"] in REPEATABLE and prev["ok"] and prev["cmd"].strip().lower() != text.lower():
             new = prev["cmd"]
+        elif (_MORE.match(text) or _LESS.match(text)) and prev["intent"] == "media" and prev["ok"]:
+            new = _relative(prev["cmd"], more=bool(_MORE.match(text)))
         elif _ANOTHER.match(text):
             if prev["intent"] in VARIETY:
                 new = prev["cmd"]

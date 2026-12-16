@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
+import re
 import threading
 import time
 import wave
@@ -228,9 +229,30 @@ def pcm16_to_float32(raw: bytes, sample_rate: int):
     return audio
 
 
+# Non-speech tags speech-to-text writes for noise: [BLANK_AUDIO], [ Silence ], (coughs), (music), *laughs*, ♪ ... ♪
+# (from Freefall's audio/utterance.py, MIT licence, Copyright (c) 2026 Freefall contributors).
+_NOISE_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+SILENCE_DBFS = -55.0          # quieter than this in every 30 ms window: digital or near silence, not a quiet speaker
+
+
+def heard_speech(pcm: bytes, rate: int, window_s: float = 0.03) -> bool:
+    """False for a recording without a single loud-enough moment: it is not sent to any speech service."""
+    import numpy as np
+    if not pcm:
+        return False
+    a = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32)
+    step = max(1, int(rate * window_s))
+    for i in range(0, a.size, step):
+        w = a[i:i + step]
+        if w.size and 20 * np.log10(max(float(np.sqrt(np.mean(w * w))) / 32768.0, 1e-9)) > SILENCE_DBFS:
+            return True
+    return False
+
+
 def clean_transcript(text: str) -> str:
-    """Lower-case, trim, drop trailing punctuation (Google returns none) and known silence hallucinations."""
-    t = (text or "").strip().lower()
+    """Lower-case, trim, drop noise tags, trailing punctuation (Google returns none) and silence hallucinations."""
+    t = _NOISE_TAGS.sub(" ", text or "")
+    t = " ".join(t.split()).lower()
     t = t.strip(" \t\n.!?,;:\"'")
     if t in _HALLUCINATIONS:
         return ""

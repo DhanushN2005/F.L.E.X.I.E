@@ -159,6 +159,18 @@ class GoogleCalendar:
         return ev
 
 
+    def update_event(self, ev: CalEvent) -> CalEvent:
+        """Change title / time of an existing event (patch: other fields, guests and Meet link stay)."""
+        body = {k: v for k, v in event_to_google(ev).items() if k in ("summary", "start", "end", "location", "description")}
+        self.service().events().patch(calendarId=self.calendar_id, eventId=ev.uid, body=body,
+                                      sendUpdates="all" if ev.attendees else "none").execute()
+        return ev
+
+    def delete_event(self, ev: CalEvent) -> None:
+        self.service().events().delete(calendarId=self.calendar_id, eventId=ev.uid,
+                                       sendUpdates="all" if ev.attendees else "none").execute()
+
+
 def run_setup(credentials_path: str, token_path: str) -> str:
     """Installed-app OAuth flow: opens the browser, the user signs in, the token is saved. Returns a message."""
     missing = missing_packages(for_setup=True)

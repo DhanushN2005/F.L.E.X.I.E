@@ -176,7 +176,7 @@ class LLMProviderManager:
         LLMProvider(name="openai", api_key_env="OPENAI_API_KEY", model="gpt-4o-mini", priority=2, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=True),
         LLMProvider(name="deepseek", api_key_env="DEEPSEEK_API_KEY", model="deepseek-chat", priority=3, timeout=8.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
         LLMProvider(name="gemini", api_key_env="GEMINI_API_KEY", model="gemini-flash-latest", priority=4, timeout=15.0, max_tokens=2048, supports_vision=True, supports_streaming=True),
-        LLMProvider(name="anthropic", api_key_env="ANTHROPIC_API_KEY", model="claude-sonnet-4-20250514", priority=5, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=False),
+        LLMProvider(name="anthropic", api_key_env="ANTHROPIC_API_KEY", model="claude-haiku-5-5", priority=5, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=False),
         LLMProvider(
             name="mistral",
             api_key_env="MISTRAL_API_KEY",

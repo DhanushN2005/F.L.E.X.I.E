@@ -90,6 +90,11 @@ def check_packages(find: Callable[[str], bool] = _has_module) -> Check:
 
 
 def _playwright_browser_dirs() -> list[str]:
+    try:
+        from utils.config import _default_browsers_path
+        _default_browsers_path()                     # the browsers next to the project (E:), as Flexie itself uses them
+    except Exception:  # noqa: BLE001
+        pass
     roots = []
     env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
     if env and env != "0":
