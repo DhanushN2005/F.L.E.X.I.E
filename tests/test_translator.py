@@ -154,3 +154,10 @@ def test_shadow_mode_and_log(monkeypatch, tmp_path):
     import json as _json
     row = _json.loads(log.read_text(encoding="utf-8"))
     assert row["kind"] == "cmd" and row["command"] == "mute" and row["router"] == ["media", 0.5]
+
+
+def test_keep_alive_numbers_are_sent_as_numbers(monkeypatch):
+    monkeypatch.setenv("FLEXIE_TRANSLATOR_KEEP_ALIVE", "-1")
+    assert translator._keep_alive() == -1
+    monkeypatch.setenv("FLEXIE_TRANSLATOR_KEEP_ALIVE", "30m")
+    assert translator._keep_alive() == "30m"

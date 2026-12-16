@@ -98,16 +98,47 @@ def _threads() -> int:
         return 2
 
 
-def _chat(text: str, host: str | None = None) -> str:
+def _keep_alive():
+    """How long Ollama keeps the translator loaded. Set FLEXIE_TRANSLATOR_KEEP_ALIVE=-1 to keep it loaded for good
+    (about 1.9 GB of VRAM for the 8-bit model): a reload costs ~10 s, longer than a command may wait."""
+    raw = os.environ.get("FLEXIE_TRANSLATOR_KEEP_ALIVE", "2m").strip() or "2m"
+    return int(raw) if re.fullmatch(r"-?\d+", raw) else raw     # Ollama wants -1 (forever) as a number, not text
+
+
+def warm_up(host: str | None = None, timeout: float = 240.0) -> bool:
+    """Load the model now (in the background at start-up), so the first command does not wait for it. Never raises."""
+    global _warming
+    if _warming:
+        return False
+    _warming = True
+    try:
+        _chat("hello", host=host, timeout=timeout)
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.info("translator warm-up failed: %s", type(e).__name__)
+        return False
+    finally:
+        _warming = False
+
+
+def warm_up_async() -> None:
+    import threading
+    threading.Thread(target=warm_up, daemon=True, name="translator-warm-up").start()
+
+
+_warming = False
+
+
+def _chat(text: str, host: str | None = None, timeout: float | None = None) -> str:
     """One call to the local model. Raises on any failure; the caller turns that into 'none'."""
     host = host or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     if not host.startswith("http"):
         host = "http://" + host
     body = {"model": model_name(), "prompt": _prompt(text), "raw": True, "stream": False,
-            "keep_alive": os.environ.get("FLEXIE_TRANSLATOR_KEEP_ALIVE", "2m"),       # unloaded from memory 2 minutes after the last use
+            "keep_alive": _keep_alive(),                     # default: unloaded 2 minutes after the last use
             "options": {"temperature": 0, "num_predict": 40, "num_ctx": 512, "num_thread": _threads(), "stop": ["<|im_end|>"]}}
     req = urllib.request.Request(host + "/api/generate", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as r:
+    with urllib.request.urlopen(req, timeout=timeout or TIMEOUT_SECONDS) as r:
         return json.load(r).get("response", "")
 
 
@@ -214,6 +245,8 @@ def translate(text: str, route, chat=_chat) -> Verdict:
     try:
         raw = chat(text)
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, TimeoutError) or "timed out" in str(e):
+            warm_up_async()                              # not loaded (yet): load it for the next command
         return Verdict("none", seconds=time.monotonic() - t0, why=f"model unavailable: {type(e).__name__}")
     dt = time.monotonic() - t0
     kind, command = parse(raw)

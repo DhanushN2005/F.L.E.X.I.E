@@ -163,6 +163,12 @@ class FlexieOrchestrator:
         # The agent validates each model reply with pydantic (core/agent/schemas.py, ~0.8 s to import). Import it in the
         # background now, so the first agent command of a session does not wait for it.
         threading.Thread(target=_warm_agent_schemas, daemon=True, name="warm-agent-schemas").start()
+        try:                                              # the local translator: load it now, not on the first command
+            from core.agent import translator as _tr
+            if _tr.mode() in ("on", "shadow"):
+                _tr.warm_up_async()
+        except Exception:  # noqa: BLE001
+            pass
         self.trace_collector = TraceCollector()
         self.workflow = WorkflowExecutor(self)
         # LRU route cache: skips regex+LLM routing for recently-seen commands.
