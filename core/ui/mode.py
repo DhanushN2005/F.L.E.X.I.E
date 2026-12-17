@@ -40,6 +40,31 @@ def active(orch) -> bool:
     return bool(getattr(orch, "ui_mode", None))
 
 
+# Flexie's own controls and pure information: these keep their normal handlers in interactive mode. Everything else
+# (opening sites, searching, mail, apps, files, browsers...) is done ON SCREEN by the agent with the ui_ tools.
+OWN_INTENTS = frozenset({
+    "interactive_mode", "exit", "power", "voice", "voice_mute", "voice_unmute", "flexie_sleep", "mode", "media",
+    "undo", "mail_send_pending", "calc", "convert", "tip_calc", "age_calc", "body_metrics", "uuid", "password",
+    "hash_encoder", "lorem", "remind_me", "alarm", "list_reminders", "todo_list", "pomodoro", "take_note", "memory",
+    "memory_system", "memory_search", "status", "doctor", "awareness", "model_status", "performance_report",
+    "audit_today", "audit_show", "audit_verify", "jokes", "quotes", "facts", "weather", "calendar_read",
+    "calendar_event", "calendar_confirm", "calendar_discard", "calendar_change", "calendar_change_confirm",
+    "calendar_change_keep", "app_note", "profile_switch", "profile_status", "storage_status", "local_model_advice",
+})
+_LIST_ONLY = re.compile(r"^\s*(?:which|what|list|show)\s+(?:my\s+|all\s+)?(?:the\s+)?chrome\s+profiles?", re.I)
+
+
+def on_screen(orch, text: str, intent: str) -> bool:
+    """In interactive mode: should this request be done on screen (agent + ui_ tools) instead of a Flexie command?"""
+    if not active(orch):
+        return False
+    if intent in OWN_INTENTS:
+        return False
+    if intent == "chrome_profile" and _LIST_ONLY.match(text or ""):
+        return False
+    return True
+
+
 def wants_ui(orch, text: str) -> bool:
     return active(orch) and bool(_UI_WORDS.search(text or ""))
 
@@ -170,6 +195,26 @@ def _front_program() -> tuple[int, str]:
     ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     from core.ui.screen import _program
     return pid.value, _program(pid.value)
+
+
+def windows_text(orch) -> str:
+    """The open windows, front first, for the agent's prompt ('' on failure). Private mode: program names only."""
+    try:
+        from core.ui import uia
+        from core.ui.screen import excluded_apps
+        wins = [w for w in uia.list_windows(15)
+                if w.process.lower().removesuffix(".exe") not in excluded_apps() and "flexie" not in w.title.lower()]
+    except Exception:  # noqa: BLE001
+        return ""
+    if not wins:
+        return ""
+    if flag(orch, "private"):
+        rows = [w.process for w in wins]
+    else:
+        rows = [f"{w.process}: {w.title[:70]}" for w in wins]
+    return ("\nOPEN WINDOWS (first one is in front): " + " | ".join(rows) +
+            "\nIf the app the user names is in this list but not in front, ui_switch to it first; never start it again "
+            "with run_command.")
 
 
 def app_notes_text() -> str:
@@ -415,6 +460,46 @@ def _keys(orch, args) -> ToolResult:
     return ToolResult(True, _verify(orch, f"pressed {combo}"))
 
 
+_BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi"}
+_URL = re.compile(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:[/?#][^\s]*)?$", re.I)
+
+
+def _go(orch, args) -> ToolResult:
+    """Open an address in the browser window in front, the way a person does: ctrl+L, type it, Enter."""
+    if not active(orch):
+        return _off()
+    from core.agent.injection import TAINT_REFUSAL, refuse_when_tainted
+    if refuse_when_tainted(orch):
+        return ToolResult(False, TAINT_REFUSAL, no_effect=True)
+    blocked = _blocked(orch, needs_input=True)
+    if blocked:
+        return blocked
+    url = str(args.get("url", "")).strip()
+    if not _URL.match(url):
+        return ToolResult(False, f"'{url}' is not a web address (like mail.google.com)", no_effect=True)
+    try:
+        _pid, prog = _front_program()
+    except Exception:  # noqa: BLE001
+        prog = ""
+    if prog.lower().removesuffix(".exe") not in _BROWSERS:
+        return ToolResult(False, f"the window in front is {prog or 'not a browser'}: ui_switch to the browser first",
+                          no_effect=True)
+    if _paused(orch):
+        return ToolResult(False, "paused: you are using the mouse or keyboard.", stop=True)
+    dry = _dry(orch, None, f"open {url} in the address bar")
+    if dry:
+        return dry
+    import pyautogui
+    pyautogui.hotkey("ctrl", "l")
+    time.sleep(0.15)
+    pyautogui.write(url, interval=0.005)
+    pyautogui.press("enter")
+    time.sleep(1.5)                                    # let the page start loading before the change check
+    if _state(orch) is not None:
+        _state(orch)["snap"] = None
+    return ToolResult(True, _verify(orch, f"opened {url} in the address bar"))
+
+
 def _scroll(orch, args) -> ToolResult:
     if not active(orch):
         return _off()
@@ -514,9 +599,7 @@ def _switch_window(orch, args) -> ToolResult:
         from core.ui.screen import excluded_apps
         if win.process.lower().removesuffix(".exe") in excluded_apps():
             return ToolResult(False, f"{win.process} is on the never-touch list", no_effect=True)
-        dry = _dry(orch, None, f"switch to {win.title}")
-        if dry:
-            return dry
+        # bringing a window to the front changes nothing in it: done even in dry run, so the next look is real
     if win is None:
         return ToolResult(False, f"no open window matches '{args.get('name')}': call ui_windows", no_effect=True)
     uia.bring_to_front(win)
@@ -690,6 +773,10 @@ def _click(orch, args) -> ToolResult:
     return ToolResult(True, _verify(orch, f"clicked ({fx:.0f},{fy:.0f}){target}"))
 
 
+# Agent tools that act outside the screen and must not be offered in interactive mode.
+HIDDEN_TOOLS = frozenset({"mail_search", "mail_read", "mail_sent_check", "mail_stage"})
+
+
 def tools() -> list[Tool]:
     I, S = "integer", "string"  # noqa: E741
     return [
@@ -703,6 +790,9 @@ def tools() -> list[Tool]:
              {"id": {"type": I, "required": True}}, _focus, "command"),
         Tool("ui_keys", "Interactive mode: press a key or chord in the window in front, e.g. enter, tab, ctrl+f, "
              "alt+left.", {"keys": {"type": S, "required": True}}, _keys, "command"),
+        Tool("ui_go", "Interactive mode: open a web address in the browser window in front (address bar, Enter), "
+             "e.g. mail.google.com. One step for 'open <site>'; then ui_look.",
+             {"url": {"type": S, "required": True}}, _go, "command"),
         Tool("ui_scroll", "Interactive mode: scroll the window in front up or down (amount 1-20, default 3).",
              {"direction": {"type": S, "required": True}, "amount": {"type": I}}, _scroll, "command"),
         Tool("ui_select", "Interactive mode: choose an option by its text in dropdown / list #id.",
@@ -736,7 +826,13 @@ def tools() -> list[Tool]:
 
 
 PROMPT_RULES = (
-    "\nINTERACTIVE MODE IS ON: the user means the window in front. Call ui_look first, then act on controls by their "
+    "\nINTERACTIVE MODE IS ON: do the request ON SCREEN, in the window in front, with the ui_ tools, the way the user "
+    "would by hand. To open a site in the browser in front, use ui_go. Never use run_command for anything in an app or a web page (opening a site, searching, reading or "
+    "writing mail, playing a video, clicking): it would use Flexie's own browser or the mail account in Flexie's "
+    "settings instead of what the user is looking at. Example, 'open gmail' with Chrome in front: ui_go mail.google.com, "
+    "then ui_look to check. If the right app is not in front, ui_switch to "
+    "it (or start it with run_command only when it is not open at all, then ui_switch).\n"
+    "Call ui_look first, then act on controls by their "
     "#number with ui_press / ui_type / ui_focus; use ui_keys only for keys a control cannot do (enter to submit a "
     "search, ctrl+f). After every action that changes the window, call ui_look again before the next one, because "
     "the numbers change. If a result says 'changed since the table was read', look again. If the control the user "

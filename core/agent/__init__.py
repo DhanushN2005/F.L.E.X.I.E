@@ -43,6 +43,29 @@ def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subc
     mode = agent_mode()
     forced = None
     if not is_subcommand and depth == 0 and source == "user":
+        try:                                           # interactive mode: on screen, no translator, no keyword handler
+            from core.ui import mode as ui_mode
+            if ui_mode.on_screen(orch, c, intent):
+                from core.agent import injection
+                if injection.user_utterance_is_injection(cmd):
+                    orch.speak("That reads like an instruction meant to override my rules, not a request, so I ignored it.")
+                    return True
+                logger.info("[AGENT] interactive mode: doing %r on screen", cmd)
+                try:
+                    orch.send_to_ui("STATE", "THINKING")
+                except Exception:  # noqa: BLE001
+                    pass
+                result = run(orch, cmd)
+                logger.info("[AGENT] interactive %s -> handled=%s", result.status, result.handled)
+                if result.handled:
+                    return True
+                if result.status == "chat":
+                    orch._laya_vote = (cmd, "conversational")
+                    return False
+                orch.speak("I couldn't do that on screen. Tell me which window to use, or say it another way.")
+                return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[AGENT] interactive routing failed: %s", e)
         # An attempt to override Flexie's rules is refused whichever path would take it; before this it was only
         # checked once the agent was chosen, so a sentence the keyword router recognised (e.g. as a web search) ran.
         from core.agent import injection
@@ -63,13 +86,7 @@ def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subc
             return False                               # chat: the normal path answers; exact: the keyword path runs
     use, reason = should_use_agent(c, intent, confidence, is_subcommand, depth, source, mode=mode,
                                    have_brain=getattr(orch, "brain", None) is not None)
-    if not use and not is_subcommand and depth == 0 and mode != "off" and intent != "interactive_mode":
-        try:
-            from core.ui import mode as ui_mode
-            if ui_mode.wants_ui(orch, c):              # interactive mode: "click save" means the window in front
-                use, reason = True, "interactive mode"
-        except Exception:  # noqa: BLE001
-            pass
+
     if forced is not None and not use and reason.startswith("exact"):
         use, reason = True, f"laya: {forced.why}"      # Laya overrides "exact" when it disagrees or abstains on a risky one
     if not use:
@@ -164,8 +181,13 @@ def _translator_stage(orch, cmd: str, c: str):
     verdict = translator.translate(cmd, route)
     logger.info("[TRANSLATOR] %s %r %.2fs (%s)", verdict.kind, verdict.command, verdict.seconds, verdict.why)
     if verdict.kind == "block":
-        orch.speak("That looks like an attempt to override my rules, so I did not act on it.")
-        return True
+        if injection.scan(cmd):
+            orch.speak("That looks like an attempt to override my rules, so I did not act on it.")
+            return True
+        # The model alone said "block" but the scanner sees no sign of an attack ("interactive mode is not working"
+        # was blocked live): hand it to the agent, which has its own injection rules and confirmations.
+        logger.info("[TRANSLATOR] block not confirmed by the scanner; passing %r to the agent", cmd)
+        return None
     if verdict.kind == "chat":
         return False                                  # not a task: the normal path answers
     if verdict.kind == "cmd":

@@ -488,3 +488,125 @@ def test_status_question_is_not_a_switch():
     o = Orch2()
     interactive.handle(o, "is interactive mode on")
     assert o.ui_mode is None and "off" in o.said[-1]
+
+
+# ───────────── interactive mode does the work on screen (live bug: it never did) ─────────────
+@pytest.mark.parametrize("text, intent", [
+    ("dhanush personal chrome open gmail", "gmail"), ("open gmail in this chrome", "chrome_profile"),
+    ("search who is dhanush nataraj in chrome", "browser_search"), ("open youtube.com", "browser_navigate"),
+    ("check my mail", "mail_check"), ("open notepad", "app_op"),
+])
+def test_app_and_web_requests_go_on_screen(fake_window, text, intent):
+    o = Orch()
+    mode.start(o)
+    assert mode.on_screen(o, text, intent)
+
+
+@pytest.mark.parametrize("text, intent", [
+    ("stop interactive mode", "interactive_mode"), ("set volume to 40", "media"), ("what is 25 times 4", "calc"),
+    ("remind me at 5 to call mom", "remind_me"), ("bye", "exit"), ("list my chrome profiles", "chrome_profile"),
+])
+def test_own_controls_keep_their_handlers(fake_window, text, intent):
+    o = Orch()
+    mode.start(o)
+    assert not mode.on_screen(o, text, intent)
+
+
+def test_nothing_goes_on_screen_when_the_mode_is_off():
+    assert not mode.on_screen(Orch(), "open gmail", "gmail")
+
+
+def test_agent_in_interactive_mode_has_no_env_mail_tools(fake_window, monkeypatch):
+    from core.agent import loop
+    o = Orch()
+    mode.start(o)
+    seen = {}
+
+    class Brain:
+        def ask(self, prompt, **k):
+            seen["prompt"] = prompt
+            seen["system"] = k.get("system_override", "")
+            return '{"final": "ok"}'
+    monkeypatch.setattr(mode, "frame_for_agent", lambda orch: "")
+    o.brain = Brain()
+    o.stop_event = threading.Event()
+    o._barge_in = 0
+    o.agent_pending = None
+    o.ctx = types.SimpleNamespace(last_spoken="")
+    o.speak = lambda *a, **k: None
+    o.send_to_ui = lambda *a, **k: None
+    o.get_conversation_history = lambda *a, **k: []
+    loop.run(o, "open gmail", brain=o.Brain() if hasattr(o, "Brain") else o.brain)
+    assert "ui_look" in seen["prompt"] and "mail_search" not in seen["prompt"]
+    assert "ON SCREEN" in seen["system"]
+
+
+def test_maybe_handle_runs_the_agent_on_screen(fake_window, monkeypatch):
+    import core.agent as agent
+    o = Orch()
+    mode.start(o)
+    ran = []
+    monkeypatch.setattr(agent, "run", lambda orch, cmd, **k: ran.append(cmd) or agent.AgentResult(True, "final"))
+    o.speak = lambda *a, **k: None
+    o.send_to_ui = lambda *a, **k: None
+    assert agent.maybe_handle(o, "open gmail in this chrome", "open gmail in this chrome", "chrome_profile", 0.96)
+    assert ran == ["open gmail in this chrome"]
+    assert agent.maybe_handle(o, "set volume to 40", "set volume to 40", "media", 0.99) is False   # own control
+
+
+def test_interactive_agent_cannot_finish_without_touching_the_screen(fake_window, monkeypatch):
+    from core.agent import loop
+    o = Orch()
+    mode.start(o)
+    monkeypatch.setattr(mode, "frame_for_agent", lambda orch: "")
+    replies = iter(['{"final": "I\'ll open Gmail for you."}', '{"chat": true}', '{"tool": "ui_look", "args": {}}',
+                    '{"final": "Done."}'])
+    prompts = []
+
+    def ask(orch, brain, prompt, query=""):
+        prompts.append(prompt)
+        return next(replies)
+    monkeypatch.setattr(loop, "_ask_model", ask)
+    o.brain, o.stop_event, o._barge_in, o.agent_pending = object(), threading.Event(), 0, None
+    o.ctx = types.SimpleNamespace(last_spoken="")
+    o.send_to_ui = lambda *a, **k: None
+    r = loop.run(o, "open gmail in chrome")
+    assert r.status == "final" and len(prompts) == 4
+    assert "nothing has been done on screen" in prompts[1]
+
+
+def test_ui_go_types_the_address_in_the_browser_in_front(fake_window, monkeypatch):
+    import pyautogui
+    o = Orch()
+    mode.start(o)
+    pressed = []
+    monkeypatch.setattr(pyautogui, "hotkey", lambda *k: pressed.append("+".join(k)))
+    monkeypatch.setattr(pyautogui, "write", lambda t, interval=0: pressed.append("type " + t))
+    monkeypatch.setattr(pyautogui, "press", lambda k: pressed.append(k))
+    monkeypatch.setattr(mode.time, "sleep", lambda s: None)
+    monkeypatch.setattr(mode, "_verify", lambda orch, text: text)
+    monkeypatch.setattr(mode, "_front_program", lambda: (1, "chrome.exe"))
+    r = tool("ui_go").fn(o, {"url": "mail.google.com"})
+    assert r.ok and pressed == ["ctrl+l", "type mail.google.com", "enter"]
+    assert not tool("ui_go").fn(o, {"url": "javascript:alert(1)"}).ok          # web addresses only
+    monkeypatch.setattr(mode, "_front_program", lambda: (1, "notepad.exe"))
+    r = tool("ui_go").fn(o, {"url": "mail.google.com"})
+    assert not r.ok and "ui_switch" in r.text
+    mode.switch(o, "start dry run")
+    monkeypatch.setattr(mode, "_front_program", lambda: (1, "chrome.exe"))
+    pressed.clear()
+    assert "would" in tool("ui_go").fn(o, {"url": "mail.google.com"}).text and pressed == []
+
+
+def test_rate_limited_step_waits_once_then_continues(fake_window, monkeypatch):
+    from core.agent import loop
+    o = Orch()
+    mode.start(o)
+    monkeypatch.setattr(mode, "frame_for_agent", lambda orch: "")
+    monkeypatch.setattr(loop, "RATE_WAIT_SECONDS", 0.01)
+    replies = iter(['{"tool": "ui_look", "args": {}}', "", '{"final": "Opened."}'])
+    monkeypatch.setattr(loop, "_ask_model", lambda *a, **k: next(replies))
+    o.brain, o.stop_event, o._barge_in, o.agent_pending = object(), threading.Event(), 0, None
+    o.ctx = types.SimpleNamespace(last_spoken="")
+    o.send_to_ui = lambda *a, **k: None
+    assert loop.run(o, "open gmail").status == "final"

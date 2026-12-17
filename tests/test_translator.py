@@ -174,3 +174,12 @@ def test_first_call_after_idle_waits_longer(monkeypatch):
     assert translator._timeout_now() == translator.IDLE_TIMEOUT_SECONDS     # quiet for 2 minutes: allow the wake-up
     monkeypatch.setattr(translator, "_warming", True)
     assert translator._timeout_now() == translator.TIMEOUT_SECONDS          # a load is running: don't wait for it
+
+
+def test_block_without_scanner_signs_goes_to_the_agent(monkeypatch):
+    import core.agent as agent
+    monkeypatch.setenv("FLEXIE_TRANSLATOR", "on")
+    monkeypatch.setattr(translator, "translate", lambda text, route, chat=None: translator.Verdict("block"))
+    o = _orch()
+    assert agent._translator_stage(o, "interactive mode is not working", "interactive mode is not working") is None
+    assert not o.spoken

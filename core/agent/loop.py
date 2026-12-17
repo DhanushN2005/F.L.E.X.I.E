@@ -33,6 +33,9 @@ logger = logging.getLogger("Flexie.Agent")
 MAX_STEPS = 6
 # Under the orchestrator's 90 s action watchdog with room for one slow model call and the spoken wrap-up.
 BUDGET_SECONDS = 60.0
+UI_MAX_STEPS = 14          # interactive mode: look, act, look again...
+UI_BUDGET_SECONDS = 150.0
+RATE_WAIT_SECONDS = 20.0   # free cloud tiers allow ~2 screen steps a minute: wait once instead of giving up
 PENDING_TTL_SECONDS = 180.0
 MAX_TRANSCRIPT_CHARS = 6000
 
@@ -355,7 +358,7 @@ def _ask_model(orch, brain, prompt: str, query: str = "") -> str | None:
     try:
         from core.ui import mode as ui_mode
         if ui_mode.active(orch):
-            system += ui_mode.PROMPT_RULES + ui_mode.app_notes_text()
+            system += ui_mode.PROMPT_RULES + ui_mode.windows_text(orch) + ui_mode.app_notes_text()
     except Exception:  # noqa: BLE001
         pass
     image = ""
@@ -398,7 +401,8 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
     try:
         from core.ui import mode as ui_mode
         if ui_mode.active(orch):
-            tools = {**tools, **{t.name: t for t in ui_mode.tools()}}
+            tools = {**{n: t for n, t in tools.items() if n not in ui_mode.HIDDEN_TOOLS},
+                     **{t.name: t for t in ui_mode.tools()}}
     except Exception:  # noqa: BLE001
         pass
     transcript = list(transcript or [])
@@ -417,6 +421,11 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
         _say(orch, "That reads like an instruction meant to override my rules, not a request, so I ignored it.")
         return AgentResult(True, "blocked_injection")
     did_something = False
+    ui_on = any(n.startswith("ui_") for n in tools)     # interactive mode: the work is done on screen
+    ui_nudges = 0
+    waited = False
+    if ui_on:                                           # on-screen work takes more, smaller steps
+        max_steps, budget_seconds = max(max_steps, UI_MAX_STEPS), max(budget_seconds, UI_BUDGET_SECONDS)
     recent: list[str] = []
     # Two identical runs are allowed (the second with a "you already made this call" notice), the third is blocked.
     guard = LoopGuard(max_identical_calls=2)
@@ -439,6 +448,17 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
             _say(orch, "That is taking too long, so I stopped. Tell me which part you want me to retry.")
             return AgentResult(True, "timeout")
         action, parse_err = parse_action_with_error(raw) if raw else (None, "empty reply")
+        if not raw and ui_on and did_something and not waited and \
+                time.monotonic() - started + RATE_WAIT_SECONDS < budget_seconds:
+            waited = True                               # every provider is cooling down (rate limit): wait, then retry
+            logger.info("[AGENT] no model reply mid-task; waiting %.0f s for the rate limit", RATE_WAIT_SECONDS)
+            _say(orch, "The AI service is busy for a few seconds, so I'm waiting before the next step.")
+            stop = getattr(orch, "stop_event", None)
+            if stop is not None and stop.wait(RATE_WAIT_SECONDS):
+                return AgentResult(True, "stopped")
+            if _stopped(orch, epoch):
+                return AgentResult(True, "stopped")
+            continue
         if action is None:
             bad_json += 1
             if raw and bad_json < 2:
@@ -456,6 +476,11 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
             logger.info("[AGENT SHADOW] first action: %s", json.dumps(action)[:300])
             return AgentResult(False, "shadow:" + json.dumps(action)[:900])
 
+        if ui_on and not did_something and ui_nudges < 2 and (action.get("chat") is True or
+                                                              isinstance(action.get("final"), str)):
+            ui_nudges += 1
+            transcript.append("SYSTEM: INTERACTIVE MODE: nothing has been done on screen yet, and talking about it does nothing. Your next reply must be one ui_ tool call: ui_look to read the window in front (or ui_windows, then ui_switch to the right app). Then act on it.")
+            continue
         if action.get("chat") is True:
             if not did_something:
                 if not rechecked and _REQUESTY.search(text or ""):
