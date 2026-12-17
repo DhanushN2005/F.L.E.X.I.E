@@ -21,10 +21,12 @@ from core.agent.tools import Tool, ToolResult
 
 logger = logging.getLogger("Flexie.UI")
 
-_ON = re.compile(r"^\s*(?:please\s+)?(?:start|enable|turn\s+on|switch\s+(?:on|to)|go\s+(?:into|to)|enter)\s+"
-                 r"(?:the\s+)?interactive(?:\s+mode)?\s*$", re.I)
-_OFF = re.compile(r"^\s*(?:please\s+)?(?:stop|disable|turn\s+off|exit|leave|end|quit)\s+(?:the\s+)?interactive"
-                  r"(?:\s+mode)?\s*$", re.I)
+_ON = re.compile(r"^\s*(?:please\s+)?(?:(?:start|enable|turn\s+on|switch\s+(?:on|to)|go\s+(?:into|to)|enter)\s+"
+                 r"(?:the\s+)?interactive(?:\s+mode)?|(?:turn|switch|put)\s+(?:the\s+)?interactive(?:\s+mode)?\s+on|"
+                 r"interactive(?:\s+mode)?\s+on)\W*$", re.I)
+_OFF = re.compile(r"^\s*(?:please\s+)?(?:(?:stop|disable|turn\s+off|exit|leave|end|quit)\s+(?:the\s+)?interactive"
+                  r"(?:\s+mode)?|(?:turn|switch|put)\s+(?:the\s+)?interactive(?:\s+mode)?\s+off|"
+                  r"interactive(?:\s+mode)?\s+off)\W*$", re.I)
 # A sentence about something on the screen (only consulted while the mode is on).
 _UI_WORDS = re.compile(r"\b(?:click|press|tap|hit|select|choose|pick|check|uncheck|tick|untick|toggle|type|enter|fill|"
                        r"write\s+in|scroll|expand|collapse|focus|button|tab|menu|field|box|link|dropdown|checkbox|"

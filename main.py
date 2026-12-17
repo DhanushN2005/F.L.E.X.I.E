@@ -61,6 +61,13 @@ def check_single_instance():
     try:
         import psutil
         current_pid = os.getpid()
+        # A virtual environment's python.exe on Windows is a launcher that starts the real interpreter as a child
+        # with the same command line: the launcher (and its parents) are this very Flexie, not another one.
+        own = {current_pid}
+        try:
+            own.update(p.pid for p in psutil.Process(current_pid).parents())
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[main.py] parent lookup failed: %s", _e)
         for proc in psutil.process_iter(['pid', 'name']):
             pname = str(proc.info.get('name') or "").lower()
             if pname in ("python.exe", "python", "flexie.exe", "pythonw.exe"):
@@ -68,7 +75,7 @@ def check_single_instance():
                     cmdline = proc.cmdline()
                     if any("--ui" in arg for arg in cmdline):
                         continue
-                    if proc.info['pid'] != current_pid and _cmdline_runs_main(cmdline, proc.cwd()):
+                    if proc.info['pid'] not in own and _cmdline_runs_main(cmdline, proc.cwd()):
                         print(f"[Conflict]: Flexie is already running (PID: {proc.info['pid']}).")
                         print("Please close the other instance before starting a new one.")
                         sys.exit(1)

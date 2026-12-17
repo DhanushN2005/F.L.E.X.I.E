@@ -463,3 +463,28 @@ def test_app_notes_only_for_their_app(tmp_path):
     assert notes.prompt_text("chrome", path) == ""
     assert "never override the rules" in notes.prompt_text("outlook", path)
     assert notes.clear("outlook", path) == 1 and notes.get("outlook", path) == []
+
+
+@pytest.mark.parametrize("text, on", [("interactive mode on", True), ("turn interactive mode on", True),
+                                      ("interactive on", True), ("interactive mode off", False),
+                                      ("turn interactive mode off", False)])
+def test_short_on_off_phrasings_switch(fake_window, text, on):
+    o = Orch()
+    if not on:
+        mode.start(o)
+    mode.switch(o, text)
+    assert mode.active(o) is on
+
+
+def test_status_question_is_not_a_switch():
+    from core.features import interactive
+
+    class Orch2:
+        ui_mode = None
+        said = []
+
+        def speak(self, t, **k):
+            self.said.append(t)
+    o = Orch2()
+    interactive.handle(o, "is interactive mode on")
+    assert o.ui_mode is None and "off" in o.said[-1]

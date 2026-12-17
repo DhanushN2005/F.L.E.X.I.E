@@ -23,8 +23,11 @@ _OPEN = re.compile(r"^\s*(?:please\s+)?(?:open|launch|start)\s+(?:(?P<url>[\w.-]
                    r"(?:\s+(?:profile|account))?\s*$", re.I)
 _LIST = re.compile(r"^\s*(?:which|what|list|show)\s+(?:my\s+|all\s+)?(?:the\s+)?chrome\s+profiles?(?:\s+(?:are\s+)?open)?\W*$",
                    re.I)
-_SITES = {"gmail": "mail.google.com", "calendar": "calendar.google.com", "drive": "drive.google.com",
-          "youtube": "youtube.com", "meet": "meet.google.com"}
+_SITES = {"gmail": "mail.google.com", "gemail": "mail.google.com", "g mail": "mail.google.com",
+          "mail": "mail.google.com", "email": "mail.google.com", "calendar": "calendar.google.com",
+          "drive": "drive.google.com", "youtube": "youtube.com", "meet": "meet.google.com"}
+_THEN_OPEN = re.compile(r"\s+(?:and|then|and\s+then)\s+(?:open|go\s+to|show)\s+(?:my\s+|the\s+)?"
+                        r"(?P<site>[\w.-]+(?:\.[a-z]{2,}\S*)?)(?:\s+(?:in\s+(?:that|it|there|the\s+same)|there))?\W*$", re.I)
 _GENERIC = {"all", "every", "the", "this", "that", "google", "my", "all the", "both"}
 
 
@@ -52,6 +55,12 @@ def handle(orch, command: str) -> bool:
         else:
             orch.speak("Your Chrome profiles: " + "; ".join(p.label for p in profiles) + ".")
         return True
+    # "open chrome in X and open gmail in that": the profile, then that site in it
+    then_site = ""
+    t2 = _THEN_OPEN.search(text)
+    if t2:
+        then_site = t2.group("site")
+        text = text[:t2.start()].strip()
     m = _OPEN.match(text)
     if m:
         who = (m.group("a") or m.group("b") or "").strip()
@@ -61,7 +70,7 @@ def handle(orch, command: str) -> bool:
             return True
         if len(hits) > 1:
             return _ask_which(orch, hits)
-        url = m.group("url") or ""
+        url = m.group("url") or then_site or ""
         url = _SITES.get(url.lower(), url)
         orch.speak(f"Opening Chrome as {hits[0].label}." if cp.open_profile(hits[0], url)
                    else "I can't find Chrome on this PC.")

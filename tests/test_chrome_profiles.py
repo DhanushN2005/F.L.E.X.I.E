@@ -104,3 +104,16 @@ def test_routing():
     assert r.route("open gmail in my personal chrome")[0] == "chrome_profile"
     assert r.route("which chrome profiles are open")[0] == "chrome_profile"
     assert r.route("close chrome")[0] == "app_op" and r.route("close google chrome")[0] == "app_op"
+
+
+def test_whole_words_only_and_email_name_wins(profiles):
+    assert cp.match("and", profiles) == []                       # never a fragment of another word
+    assert [p.folder for p in cp.match("naveen gmail", profiles)] == ["Profile 48"]
+
+
+def test_open_then_site(chrome, monkeypatch):
+    feat, _closed = chrome
+    opened = []
+    monkeypatch.setattr(feat.cp, "open_profile", lambda p, url="": opened.append((p.folder, url)) or True)
+    feat.handle(Orch(True), "open chrome in my adya profile and open gemail in that")
+    assert opened == [("Profile 50", "mail.google.com")]

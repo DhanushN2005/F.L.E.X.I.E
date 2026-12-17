@@ -78,11 +78,21 @@ def open_windows(profiles: list[Profile] | None = None, windows=None) -> list[Pr
 
 
 _FILLER = re.compile(r"\b(?:my|the|a|an|of|for|with|in|on|as|using|profile|account|accounts|chrome|google|browser|"
-                     r"window|windows|id|mail|email|gmail|one|tab|tabs|please|all)\b", re.I)
+                     r"window|windows|id|mail|email|e-mail|gmail|gemail|one|tab|tabs|please|all|and|or|then|open|it|"
+                     r"that|this|there|at|dot|com)\b", re.I)
+_TOKEN = re.compile(r"[a-z0-9]+(?:[._][a-z0-9]+)*")
+
+
+def _tokens(text: str) -> set[str]:
+    """Whole words of a profile's names (split on anything not a letter or digit), lower case."""
+    return {t for t in re.split(r"[^a-z0-9]+", (text or "").lower()) if len(t) > 1}
 
 
 def match(query: str, profiles: list[Profile]) -> list[Profile]:
-    """Profiles that fit ``query`` best ("adya", "dhanush@x.com", "personal", "profile 50", "kce naveen")."""
+    """Profiles that fit ``query`` best ("adya", "dhanush@x.com", "dhanushnataraj06 gmail", "profile 50").
+
+    Whole words only ("and" never matches inside "Yeswanthchandran"). A spoken email name ("dhanushnataraj06",
+    the part before @) wins over a profile's display name."""
     q = (query or "").lower().strip()
     if not q:
         return []
@@ -93,13 +103,18 @@ def match(query: str, profiles: list[Profile]) -> list[Profile]:
     folder = re.search(r"\bprofile\s*(\d+)\b", q)
     if folder:
         return [p for p in profiles if p.folder.replace(" ", "").lower() == f"profile{folder.group(1)}"]
-    words = [w for w in re.findall(r"[\w.]+", _FILLER.sub(" ", q)) if len(w) > 1]
+    words = {w for w in _TOKEN.findall(_FILLER.sub(" ", q)) if len(w) > 1}
     if not words:
         return []
     scored = []
     for p in profiles:
-        hay = p.words()
-        score = sum(1 for w in words if w in hay)
+        local = p.email.lower().split("@")[0] if p.email else ""
+        score = 0.0
+        for w in words:
+            if local and w in (local, local.replace(".", ""), local.replace("_", "")):
+                score += 5                                      # the email name itself
+            elif w in _tokens(" ".join([p.name, p.shortcut, p.person, p.folder])) or w in _tokens(local):
+                score += 1
         if score:
             scored.append((score, p))
     if not scored:
