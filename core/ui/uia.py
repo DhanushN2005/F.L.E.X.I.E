@@ -16,6 +16,7 @@ window. No extra package: comtypes is already a Flexie dependency (pycaw uses it
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes
 import logging
 import threading
 import time
@@ -39,7 +40,11 @@ P_INVOKE, P_VALUE, P_EXPAND, P_SELITEM, P_TOGGLE, P_WINDOW, P_SCROLLITEM = 10000
 P_LEGACY = 10018
 # property ids for the cache request
 PROPS = {"name": 30005, "type": 30003, "rect": 30001, "enabled": 30010, "offscreen": 30022, "password": 30019,
-         "automation_id": 30011, "help": 30013, "value": 30045}
+         "automation_id": 30011, "help": 30013, "value": 30045, "focused": 30008, "toggle": 30086, "expanded": 30070,
+         "selected": 30079}
+P_OFFSCREEN, P_CONTROLTYPE = 30022, 30003
+BROWSERS = {"chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "firefox.exe"}
+BROWSER_FRAME_SHARE = 30          # at most this many of a browser's own controls (tabs, toolbar); the rest is the page
 
 _lock = threading.Lock()
 _uia = None
@@ -63,7 +68,14 @@ def _client():
                     pass
                 comtypes.client.GetModule("UIAutomationCore.dll")
                 from comtypes.gen.UIAutomationClient import CUIAutomation, IUIAutomation
-                _uia = comtypes.client.CreateObject(CUIAutomation, interface=IUIAutomation)
+                try:
+                    from comtypes.gen.UIAutomationClient import CUIAutomation8, IUIAutomation2
+                    _uia = comtypes.client.CreateObject(CUIAutomation8, interface=IUIAutomation2)
+                    _uia.AutoSetFocus = False          # reading or invoking a control must not move the focus
+                    _uia.ConnectionTimeout = 2000      # a hung app answers "timeout" in 2 s instead of freezing us
+                    _uia.TransactionTimeout = 20000
+                except Exception:  # noqa: BLE001 - older Windows: the plain client
+                    _uia = comtypes.client.CreateObject(CUIAutomation, interface=IUIAutomation)
             except Exception as e:  # noqa: BLE001
                 raise UIUnavailable(f"UI Automation is not available: {type(e).__name__}: {e}") from e
         return _uia
@@ -87,6 +99,7 @@ class Element:
     password: bool = False
     layer: str = ""                                      # "popup" for a menu / dropdown / dialog window on top
     com: object = field(default=None, repr=False, compare=False)
+    state: str = ""                                      # "focused", "checked", "expanded", "selected" (space separated)
 
     @property
     def center(self) -> tuple[int, int]:
@@ -100,6 +113,8 @@ class Element:
             bits.append("[password field]")
         if not self.enabled:
             bits.append("[disabled]")
+        for st in self.state.split():
+            bits.append(f"[{st}]")
         if self.layer:
             bits.append(f"[{self.layer}]")
         return " ".join(bits)
@@ -178,15 +193,27 @@ def snapshot(hwnd: int | None = None) -> Snapshot:
     # Like Freefall's client: all visible top-level windows of the same app, in paint order, so a popup menu, a
     # dropdown list or a dialog (each its own window) comes first instead of being missed.
     roots = [(h, "popup") for h in _app_windows(hwnd) if h != hwnd] + [(hwnd, "")]
-    for root_hwnd, layer in roots:
-        if len(els) >= MAX_ELEMENTS:
+    cond = _condition(uia)
+    process = _process_name(hwnd)
+    clip = _window_rect(hwnd)
+    browser = process.lower() in BROWSERS
+    for attempt in range(2):
+        els = []
+        for root_hwnd, layer in roots:
+            if len(els) >= MAX_ELEMENTS:
+                break
+            try:
+                root = win if root_hwnd == hwnd else uia.ElementFromHandle(root_hwnd)
+                found = root.FindAllBuildCache(g.TreeScope_Descendants, cond, cache)
+            except Exception:  # noqa: BLE001 - a popup that closed while reading
+                continue
+            _collect(found, els, layer, clip, limit=MAX_ELEMENTS * 3 if browser and not layer else MAX_ELEMENTS)
+        if browser:
+            els = _browser_budget(els)
+        # Chrome builds a page's accessibility tree only once a client asks: a first read can hold the toolbar only.
+        if not browser or attempt or sum(1 for e in els if e.layer == "" and e.role != "button") > 8:
             break
-        try:
-            root = win if root_hwnd == hwnd else uia.ElementFromHandle(root_hwnd)
-            found = root.FindAllBuildCache(g.TreeScope_Descendants, uia.CreateTrueCondition(), cache)
-        except Exception:  # noqa: BLE001 - a popup that closed while reading
-            continue
-        _collect(found, els, layer)
+        time.sleep(0.4)
     modal = False
     try:
         wp = win.GetCurrentPattern(P_WINDOW)
@@ -194,8 +221,65 @@ def snapshot(hwnd: int | None = None) -> Snapshot:
             modal = bool(wp.QueryInterface(g.IUIAutomationWindowPattern).CurrentIsModal)
     except Exception:  # noqa: BLE001
         pass
-    return Snapshot(_clean(win.CurrentName), _process_name(hwnd), int(hwnd), els, modal,
+    return Snapshot(_clean(win.CurrentName), process, int(hwnd), els, modal,
                     round((time.perf_counter() - t0) * 1000, 1))
+
+
+_cond = None
+
+
+def _condition(uia):
+    """Only on-screen controls of the types we list, filtered inside UI Automation (Microsoft UFO's inspector):
+    far fewer elements cross the process boundary than with TrueCondition."""
+    global _cond
+    if _cond is None:
+        types = [uia.CreatePropertyCondition(P_CONTROLTYPE, t) for t in ROLES]
+        any_type = uia.CreateOrConditionFromArray(types)
+        _cond = uia.CreateAndCondition(uia.CreatePropertyCondition(P_OFFSCREEN, False), any_type)
+    return _cond
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """The window's box clipped to the virtual screen (controls are clipped to it: UIA boxes are not)."""
+    try:
+        r = ctypes.wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return None
+        gsm = ctypes.windll.user32.GetSystemMetrics
+        sx, sy, sw, sh = gsm(76), gsm(77), gsm(78), gsm(79)          # SM_X/Y/CX/CYVIRTUALSCREEN
+        return max(r.left, sx), max(r.top, sy), min(r.right, sx + sw), min(r.bottom, sy + sh)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _browser_budget(els: list) -> list:
+    """Windows-MCP: a browser's page gets the room, its own frame (tabs, toolbar, bookmarks) at most
+    BROWSER_FRAME_SHARE controls, so a long tab strip never pushes the page out of the table."""
+    docs = [e for e in els if e.role == "document" and e.layer == ""]
+    page = max(docs, key=lambda e: (e.rect[2] - e.rect[0]) * (e.rect[3] - e.rect[1]), default=None)
+    if page is None:
+        out = els[:MAX_ELEMENTS]
+    else:
+        L, T, R, B = page.rect
+
+        def inside(e):
+            cx, cy = e.center
+            return e.layer or (L <= cx <= R and T <= cy <= B)
+        frame = [e for e in els if not inside(e)]
+        content = [e for e in els if inside(e)]
+        keep = set(map(id, frame[:BROWSER_FRAME_SHARE] + content[:MAX_ELEMENTS - min(len(frame), BROWSER_FRAME_SHARE)]))
+        out = [e for e in els if id(e) in keep]
+    for i, e in enumerate(out, 1):
+        e.id = i
+    return out
+
+
+def _main_window(h) -> bool:
+    """A separate main window of the app (title bar, no owner), e.g. a second Chrome window: never a popup of the one
+    in front. Menus, dropdowns and dialogs are owned or have no title bar."""
+    user32 = ctypes.windll.user32
+    style = user32.GetWindowLongW(h, -16) & 0xFFFFFFFF                    # GWL_STYLE
+    return (style & 0x00C00000) == 0x00C00000 and not user32.GetWindow(h, 4)   # WS_CAPTION, GW_OWNER
 
 
 def _app_windows(hwnd: int) -> list[int]:
@@ -209,7 +293,8 @@ def _app_windows(hwnd: int) -> list[int]:
     def cb(h, _):
         p = ctypes.c_ulong()
         user32.GetWindowThreadProcessId(h, ctypes.byref(p))
-        if p.value == pid.value and user32.IsWindowVisible(h) and not user32.IsIconic(h):
+        if p.value == pid.value and user32.IsWindowVisible(h) and not user32.IsIconic(h) and \
+                (h == hwnd or not _main_window(h)):
             out.append(int(h))
         return len(out) < 12
     user32.EnumWindows(proc(cb), 0)
@@ -218,7 +303,26 @@ def _app_windows(hwnd: int) -> list[int]:
     return out
 
 
-def _collect(found, els: list, layer: str) -> None:
+def _state_of(e) -> str:
+    out = []
+    try:
+        if e.GetCachedPropertyValue(PROPS["focused"]):
+            out.append("focused")
+        if e.GetCachedPropertyValue(PROPS["toggle"]) == 1:            # ToggleState_On
+            out.append("checked")
+        exp = e.GetCachedPropertyValue(PROPS["expanded"])
+        if exp in (1, 2):                                             # Expanded / PartiallyExpanded
+            out.append("expanded")
+        if e.GetCachedPropertyValue(PROPS["selected"]) is True:
+            out.append("selected")
+    except Exception:  # noqa: BLE001
+        pass
+    return " ".join(out)
+
+
+def _collect(found, els: list, layer: str, clip=None, limit: int = MAX_ELEMENTS) -> None:
+    if found is None:
+        return
     for i in range(found.Length):
         e = found.GetElement(i)
         try:
@@ -229,6 +333,8 @@ def _collect(found, els: list, layer: str) -> None:
                 continue
             r = e.CachedBoundingRectangle
             rect = (r.left, r.top, r.right, r.bottom)
+            if clip and not layer:                     # clip to the window on screen; drop what is outside it
+                rect = (max(rect[0], clip[0]), max(rect[1], clip[1]), min(rect[2], clip[2]), min(rect[3], clip[3]))
             if rect[2] - rect[0] <= 1 or rect[3] - rect[1] <= 1:
                 continue
             name = _clean(e.CachedName)
@@ -242,10 +348,11 @@ def _collect(found, els: list, layer: str) -> None:
                 except Exception:  # noqa: BLE001
                     value = ""
             els.append(Element(len(els) + 1, role, name, value, bool(e.CachedIsEnabled), rect,
-                               _clean(e.CachedAutomationId), _clean(e.CachedHelpText), password, layer, e))
+                               _clean(e.CachedAutomationId), _clean(e.CachedHelpText), password, layer, e,
+                               _state_of(e)))
         except Exception:  # noqa: BLE001 - a control that vanished while reading is skipped
             continue
-        if len(els) >= MAX_ELEMENTS:
+        if len(els) >= limit:
             break
 
 
@@ -380,11 +487,22 @@ def bring_to_front(win: Window) -> bool:
     """Restore and focus a window. Windows refuses focus changes from background apps unless the calling process
     just received input; an ALT tap (an injected key, ignored by the watcher) satisfies that rule."""
     user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
     if user32.IsIconic(win.hwnd):
         user32.ShowWindow(win.hwnd, 9)                                   # SW_RESTORE
     user32.keybd_event(0x12, 0, 0, 0)                                    # ALT down / up
     user32.keybd_event(0x12, 0, 2, 0)
-    ok = bool(user32.SetForegroundWindow(win.hwnd))
+    # Windows-Use: share input state with the window now in front, so SetForegroundWindow is allowed.
+    fg = user32.GetForegroundWindow()
+    fg_thread = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    me = kernel32.GetCurrentThreadId()
+    attached = bool(fg_thread and fg_thread != me and user32.AttachThreadInput(me, fg_thread, True))
+    try:
+        ok = bool(user32.SetForegroundWindow(win.hwnd))
+        user32.BringWindowToTop(win.hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(me, fg_thread, False)
     time.sleep(0.15)
     return ok or user32.GetForegroundWindow() == win.hwnd
 

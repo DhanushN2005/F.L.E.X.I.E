@@ -324,8 +324,34 @@ def _verify(orch, text: str) -> str:
     st["frame"] = after
     if changed is None:
         return text
-    return text + (" (the screen changed)" if changed else
-                   " (nothing visibly changed on screen: check it worked before going on)")
+    if changed:
+        st["nochange"] = 0
+        return text + " (the screen changed)"
+    st["nochange"] = st.get("nochange", 0) + 1
+    if st["nochange"] >= NO_CHANGE_LIMIT:              # Windows-Use's loop guard: stop repeating what does nothing
+        return text + (f" (nothing has changed on screen after {st['nochange']} actions in a row: this approach is "
+                       "not working. Try a different control or way, or ask the user what to do.)")
+    return text + " (nothing visibly changed on screen: check it worked before going on)"
+
+
+NO_CHANGE_LIMIT = 3
+
+
+def _circling(orch, snap) -> str:
+    """A note when this exact screen was already seen a few looks ago (A -> B -> A): the agent is going in circles."""
+    st = _state(orch)
+    if st is None:
+        return ""
+    import hashlib
+    sig = hashlib.sha256(f"{snap.hwnd}|{snap.text()}".encode("utf-8", "replace")).hexdigest()[:16]
+    seen = st.setdefault("seen", [])
+    note = ""
+    if sig in seen[:-1]:
+        note = ("\n(This is the same screen you saw a few steps ago: you may be going in circles. Change approach or "
+                "ask the user.)")
+    seen.append(sig)
+    del seen[:-6]
+    return note
 
 
 def _off() -> ToolResult:
@@ -349,7 +375,14 @@ def _look(orch, args) -> ToolResult:
     if frame is not None and screen_mode() != "off":
         note = (f"\n(A {frame.width}x{frame.height} screenshot of the screen is attached to your next turn; @(x,y) are "
                 "places in it. Use ui_click with x,y only for something that is not in this list.)")
-    return ToolResult(True, snap.text(frame=frame if not getattr(snap, "web", False) else None) + note)
+    from core.ui import uia
+    if snap.process.lower() in uia.BROWSERS and not getattr(snap, "web", False) and \
+            not any(e.role in ("link", "edit", "listitem", "dataitem", "text") and e.rect[1] > 140
+                    for e in snap.elements):
+        note += ("\n(Only the browser's own controls are readable; the page's content is not in this list yet. Use "
+                 "ui_wait a moment and look again, or the screenshot / ui_point to find things on the page.)")
+    return ToolResult(True, snap.text(frame=frame if not getattr(snap, "web", False) else None) + note
+                      + _circling(orch, snap))
 
 
 def _act(orch, el_id: int, action: str, text: str = "") -> ToolResult:
