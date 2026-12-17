@@ -131,3 +131,11 @@ def test_aliases_and_internal_intents_name_real_capabilities():
     untested = [c.intent for c in catalogue._all_caps()
                 if not c.example and c.intent not in catalogue.ALIASES and c.intent not in catalogue.INTERNAL]
     assert untested == [], f"give these an example phrase: {untested}"
+
+
+def test_comma_phrasings_stay_one_request():
+    from core.agent.gate import should_use_agent
+    for text, intent in (("in outlook, always sign emails as Best, Sam", "app_note"),
+                         ("move my meeting with ravi, priya to 6 pm", "calendar_change")):
+        use, why = should_use_agent(text, intent, 0.96, False, 0, "user", mode="on", have_brain=True)
+        assert not use, (text, why)

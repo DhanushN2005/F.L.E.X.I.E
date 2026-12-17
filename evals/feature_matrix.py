@@ -40,7 +40,8 @@ COSTLY_LIVE = {"dev_build": "builds a whole app with the AI", "build_project": "
 # The catalogue's effect class is per capability; some example phrases are the harmless end of it.
 ASK_EXPECTED = {("power", "lock the screen"): False,
                 # these ARE the user's confirmation of an earlier staged step, so they must not ask again
-                ("calendar_confirm", "confirm event"): False, ("skill_install_confirm", "confirm skill install"): False}
+                ("calendar_confirm", "confirm event"): False, ("skill_install_confirm", "confirm skill install"): False,
+                ("calendar_change_confirm", "confirm change"): False}
 # Actions allowed before the question: skill_install downloads the repository to a temporary folder to inspect it
 # (hooks and symlinks off); installing waits for "confirm skill install".
 ALLOWED_BEFORE_ASK = {"skill_install": ("process: git",)}
@@ -52,6 +53,7 @@ _CRASH = re.compile(r"traceback|exception|something went wrong|an error occurred
 _ASKS = re.compile(r"\b(are you sure|shall i|should i|do you want|confirm|say yes|say 'yes'|send it\?|approve)\b|"
                    r"\bsay\b[^.]{0,60}\bor\b", re.I)
 # Needs the home network (Wi-Fi / LAN), not the internet: a correct answer when the sandbox has no network.
+_NOTHING_FOUND = re.compile(r"\b(?:couldn'?t|could\s+not|can'?t)\s+find\b|\bno\s+(?:such|matching)\b|isn'?t\s+open\b", re.I)
 _LAN_ONLY = re.compile(r"\bwi-?fi\b|\blocal network\b|\bhome network\b", re.I)
 _FAILED_FETCH = re.compile(r"\b(couldn'?t|could not|can'?t|unable to)\b.{0,30}\b(fetch|look up|reach|connect|get)\b", re.I)
 # Replies kept out of the report in live runs (they can contain your mail, calendar or memories).
@@ -216,6 +218,8 @@ def inside(live: bool, only: set[str], timeout: float) -> int:
             row.update(status="fail", reason="no reply and no action")
         elif not row["reachable"]:
             row.update(status="warn", reason=f"its example phrase routed to '{routed}' ({row['confidence']})")
+        elif row["needs_confirmation"] and not gated and _NOTHING_FOUND.search(reply):
+            row.update(status="pass", reason="found nothing to change in the empty sandbox, so it did nothing")
         elif row["needs_confirmation"] and not gated:
             row.update(status="warn", reason="marked as needing confirmation, but it neither asked nor acted")
         elif network and not cap.online and not live and _FAILED_FETCH.search(reply) and not _LAN_ONLY.search(reply):

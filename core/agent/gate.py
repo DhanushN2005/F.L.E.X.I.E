@@ -29,6 +29,8 @@ FUZZY_INTENTS = frozenset({
 # One request even when it contains "and" ("a 3d house with stairs and a red roof"): never split into steps.
 WHOLE_SENTENCE_INTENTS = frozenset({
     "model3d_create", "model3d_edit", "model3d_molecule", "molecule3d", "model3d_open", "model3d_undo", "model3d_list",
+    # their own phrasing has commas ("in outlook, always sign emails as Best, Sam"): one request, not several
+    "app_note", "calendar_change", "chrome_profile",
 })
 # Intents that are always handled by their own exact handler.
 NEVER_AGENT_INTENTS = frozenset({
