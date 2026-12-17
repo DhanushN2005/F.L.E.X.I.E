@@ -267,6 +267,11 @@ def check_ollama() -> Check:
 
 
 def _switch(name: str, default: str = "off") -> str:
+    """A setting as Flexie itself sees it: the environment, then .env (the doctor runs on its own, before Flexie)."""
+    try:
+        import utils.config  # noqa: F401  (loads .env without overriding real environment variables)
+    except Exception:  # noqa: BLE001
+        pass
     return (os.environ.get(name, default) or default).strip().lower()
 
 
