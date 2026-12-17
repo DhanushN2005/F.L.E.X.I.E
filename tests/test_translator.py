@@ -161,3 +161,16 @@ def test_keep_alive_numbers_are_sent_as_numbers(monkeypatch):
     assert translator._keep_alive() == -1
     monkeypatch.setenv("FLEXIE_TRANSLATOR_KEEP_ALIVE", "30m")
     assert translator._keep_alive() == "30m"
+
+
+def test_first_call_after_idle_waits_longer(monkeypatch):
+    import time as _t
+    monkeypatch.setattr(translator, "_warming", False)
+    monkeypatch.setattr(translator, "_last_ok", 0.0)
+    assert translator._timeout_now() == translator.TIMEOUT_SECONDS          # never answered yet: may still be loading
+    monkeypatch.setattr(translator, "_last_ok", _t.monotonic() - 5)
+    assert translator._timeout_now() == translator.TIMEOUT_SECONDS          # recently used: GPU awake
+    monkeypatch.setattr(translator, "_last_ok", _t.monotonic() - 120)
+    assert translator._timeout_now() == translator.IDLE_TIMEOUT_SECONDS     # quiet for 2 minutes: allow the wake-up
+    monkeypatch.setattr(translator, "_warming", True)
+    assert translator._timeout_now() == translator.TIMEOUT_SECONDS          # a load is running: don't wait for it

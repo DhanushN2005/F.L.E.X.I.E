@@ -35,6 +35,17 @@ logger = logging.getLogger("Flexie.Translator")
 
 VERIFY_CONFIDENCE = 0.9
 TIMEOUT_SECONDS = 2.5          # a slow local model must never make a command wait: fall through instead
+IDLE_TIMEOUT_SECONDS = 10.0    # first call after IDLE_SECONDS: a laptop GPU wakes from power saving (5-8 s seen)
+IDLE_SECONDS = 60.0
+_last_ok = 0.0                 # monotonic time of the last answered call (0: never answered in this process)
+
+
+def _timeout_now() -> float:
+    """2.5 s normally; 10 s for the first call after a quiet minute, when the model is known to be loaded but the GPU
+    may be asleep. Never while the model is still loading (a full load takes over a minute: fall through instead)."""
+    if _last_ok and not _warming and time.monotonic() - _last_ok > IDLE_SECONDS:
+        return IDLE_TIMEOUT_SECONDS
+    return TIMEOUT_SECONDS
 
 
 class Verdict(NamedTuple):
@@ -138,8 +149,11 @@ def _chat(text: str, host: str | None = None, timeout: float | None = None) -> s
             "keep_alive": _keep_alive(),                     # default: unloaded 2 minutes after the last use
             "options": {"temperature": 0, "num_predict": 40, "num_ctx": 512, "num_thread": _threads(), "stop": ["<|im_end|>"]}}
     req = urllib.request.Request(host + "/api/generate", json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout or TIMEOUT_SECONDS) as r:
-        return json.load(r).get("response", "")
+    global _last_ok
+    with urllib.request.urlopen(req, timeout=timeout or _timeout_now()) as r:
+        out = json.load(r).get("response", "")
+    _last_ok = time.monotonic()
+    return out
 
 
 _SECOND_COMMAND = re.compile(r"(?:\bthen\b|\band then\b|\bafter that\b|;|&&|\|\||\n)", re.I)
