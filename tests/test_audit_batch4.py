@@ -16,10 +16,12 @@ def test_import_names_separate_pip_from_import():
 
 
 def test_required_packages_complete():
-    for pkg in ("vosk", "openai", "anthropic", "langgraph", "chromadb",
-                "onnxruntime", "docker", "pypdf", "pytesseract",
-                "webrtcvad-wheels"):
+    for pkg in ("openai", "anthropic", "pypdf", "pytesseract", "webrtcvad-wheels", "numpy", "beautifulsoup4"):
         assert pkg in inst.REQUIRED_PACKAGES, pkg
+    # heavy extras (requirements-optional.txt) are never installed automatically; langgraph is gone entirely
+    for pkg in ("vosk", "chromadb", "onnxruntime", "docker", "langgraph"):
+        assert pkg not in inst.REQUIRED_PACKAGES, pkg
+    assert {"vosk", "chromadb", "onnxruntime", "docker"} <= set(inst.OPTIONAL_PACKAGES)
 
 
 def test_install_missing_returns_failures():

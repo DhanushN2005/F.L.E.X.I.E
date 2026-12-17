@@ -32,11 +32,10 @@ REQUIRED_PACKAGES = [
     "PyQt6",
     "pygame",
     "edge-tts",
-    "vosk",
-    "langgraph",
-    "chromadb",
-    "onnxruntime",
-    "docker",
+    "numpy",
+    "beautifulsoup4",
+    "defusedxml",
+    "segno",
     "webrtcvad-wheels",
     "pywin32",
     "fastapi",
@@ -44,6 +43,10 @@ REQUIRED_PACKAGES = [
     "httpx",
     "cryptography",
 ]
+
+# Heavy extras from requirements-optional.txt: never installed automatically (RAM / disk), each feature turns
+# itself on when its package is present. Install by hand: pip install -r requirements-optional.txt
+OPTIONAL_PACKAGES = ["vosk", "chromadb", "onnxruntime", "docker", "faster-whisper"]
 
 # Pip name -> import name. Only entries that differ from
 # `pip_name.replace("-", "_").lower()`-style guessing need listing, but every
@@ -62,6 +65,7 @@ IMPORT_NAMES = {
     "pygetwindow": "pygetwindow",
     "PyQt6": "PyQt6",
     "pywin32": "win32api",
+    "beautifulsoup4": "bs4",
 }
 
 
