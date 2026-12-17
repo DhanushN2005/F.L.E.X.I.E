@@ -54,6 +54,33 @@ OWN_INTENTS = frozenset({
 _LIST_ONLY = re.compile(r"^\s*(?:which|what|list|show)\s+(?:my\s+|all\s+)?(?:the\s+)?chrome\s+profiles?", re.I)
 
 
+_DIRECT = re.compile(r"^\s*(?:please\s+)?(?:click|press|tap|hit)\s+(?:on\s+)?(?:the\s+)?(?P<name>.+?)"
+                     r"(?:\s+(?:button|link|tab|checkbox|option|menu))?\W*$", re.I)
+
+
+def direct_press(orch, text: str) -> str | None:
+    """OpenSky's press_named: "click Save" presses the one enabled control called exactly that, without asking the
+    model. None when it does not apply (not exactly one match, risky, guide / dry run / background mode)."""
+    m = _DIRECT.match(text or "")
+    if not m or not active(orch) or _guide(orch) or flag(orch, "dry_run") or flag(orch, "background"):
+        return None
+    from core.ui import risk
+    want = " ".join(m.group("name").lower().split())
+    if not want or risk.risky(want):
+        return None
+    try:
+        snap = _snap(orch, fresh=True)
+    except Exception:  # noqa: BLE001
+        return None
+    hits = [e for e in snap.elements if e.enabled and e.role in ("button", "link", "tabitem", "menuitem", "checkbox",
+                                                                    "radio", "listitem", "treeitem", "splitbutton")
+            and " ".join(e.name.lower().split()) == want]
+    if len(hits) != 1:
+        return None
+    r = _act(orch, hits[0].id, "press")
+    return (r.text.split(" (")[0] if r.ok else None)
+
+
 def on_screen(orch, text: str, intent: str) -> bool:
     """In interactive mode: should this request be done on screen (agent + ui_ tools) instead of a Flexie command?"""
     if not active(orch):
@@ -313,9 +340,9 @@ def _verify(orch, text: str) -> str:
         return text
     from core.ui import screen
     before = st.get("frame")
-    time.sleep(0.35)                                   # let the app redraw
+    private_pid = _front_program()[0] if st.get("private") else None
     try:
-        after = screen.grab(save=False, private_pid=_front_program()[0] if st.get("private") else None)
+        after = _settled(screen, private_pid)
     except Exception:  # noqa: BLE001
         return text
     changed = screen.changed(before, after)
@@ -326,7 +353,7 @@ def _verify(orch, text: str) -> str:
         return text
     if changed:
         st["nochange"] = 0
-        return text + " (the screen changed)"
+        return text + " (the screen changed)" + _fresh_table(orch)
     st["nochange"] = st.get("nochange", 0) + 1
     if st["nochange"] >= NO_CHANGE_LIMIT:              # Windows-Use's loop guard: stop repeating what does nothing
         return text + (f" (nothing has changed on screen after {st['nochange']} actions in a row: this approach is "
@@ -335,6 +362,35 @@ def _verify(orch, text: str) -> str:
 
 
 NO_CHANGE_LIMIT = 3
+SETTLE_STEP, SETTLE_MAX = 0.25, 2.0                    # seconds
+
+
+def _settled(screen, private_pid):
+    """OpenSky's settle: grab until two frames in a row match (the app finished redrawing), at most SETTLE_MAX s,
+    instead of one fixed pause that is too short for a page load and too long for a checkbox."""
+    time.sleep(SETTLE_STEP)
+    frame = screen.grab(save=False, private_pid=private_pid)
+    waited = SETTLE_STEP
+    while waited < SETTLE_MAX:
+        time.sleep(SETTLE_STEP)
+        waited += SETTLE_STEP
+        nxt = screen.grab(save=False, private_pid=private_pid)
+        quiet = screen.changed(frame, nxt) is False
+        frame.discard()
+        frame = nxt
+        if quiet:
+            break
+    return frame
+
+
+def _fresh_table(orch) -> str:
+    """After an action changed the screen, the new control list comes with the result (OpenSky attaches the new
+    screen after each batch), so the agent needs no separate ui_look call before its next action."""
+    try:
+        snap = _snap(orch, fresh=True)
+    except Exception:  # noqa: BLE001
+        return ""
+    return "\nThe window now (new numbers, use these):\n" + snap.text()
 
 
 def _circling(orch, snap) -> str:
@@ -402,7 +458,11 @@ def _act(orch, el_id: int, action: str, text: str = "") -> ToolResult:
         el = snap.get(el_id)
         if el is None:
             return ToolResult(False, f"there is no control #{el_id}: call ui_look again", no_effect=True)
+        if action == "type" and risk.forbidden_text(text):
+            return ToolResult(False, "refused: that text is a command that can wipe or break the computer", stop=True)
         why = risk.needs_confirmation(el, "press" if action == "select" else action, text, snap.dialog_text())
+        if action == "type" and not why and snap.process.lower().removesuffix(".exe") in risk.COMMAND_APPS:
+            why = f"whatever is typed in {snap.process} runs as a command"
         if action == "select" and risk.risky(text):
             why = why or f"choosing '{text}' can send, delete, pay or sign in"
         is_web = getattr(snap, "web", False)

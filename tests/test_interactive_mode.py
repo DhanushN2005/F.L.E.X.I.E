@@ -106,6 +106,8 @@ def fake_window(monkeypatch):
         frames["n"] += 1
         return screen.Frame("", 1280, 720, 1920, 1080, frames["n"] if frames["change"] else 0, 0.0)
     monkeypatch.setattr(screen, "grab", fake_grab)
+    monkeypatch.setattr(mode, "SETTLE_STEP", 0.001)
+    monkeypatch.setattr(mode, "SETTLE_MAX", 0.003)
     monkeypatch.setattr(screen, "diff_score", lambda a, b: 255.0 if a != b else 0.0)
     from core.ui import overlay
     marks = []

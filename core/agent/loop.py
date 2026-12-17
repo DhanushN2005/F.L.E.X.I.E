@@ -261,9 +261,32 @@ def _relevant_tools(tools: dict[str, Tool], query: str, body: str = "") -> dict[
     return keep
 
 
+_TABLE = 'Window: "'
+OLD_TABLE = "[an older window list was here: use only the newest one below]"
+
+
+def _prune_tables(transcript: list[str]) -> list[str]:
+    """OpenSky's pruning: only the newest window list stays, older ones are replaced by a short marker (their
+    #numbers are stale anyway). Keeps each interactive step small under free-tier token limits."""
+    last = max((i for i, line in enumerate(transcript) if _TABLE in line), default=-1)
+    out = []
+    for i, line in enumerate(transcript):
+        if _TABLE in line and i != last:
+            head, _, _rest = line.partition(_TABLE)
+            line = head + OLD_TABLE
+        out.append(line)
+    return out
+
+
 def _build_prompt(orch, tools: dict[str, Tool], transcript: list[str], query: str) -> str:
-    body = "\n".join(transcript)
-    if len(body) > MAX_TRANSCRIPT_CHARS:
+    lines = _prune_tables(transcript)
+    body = "\n".join(lines)
+    if len(body) > MAX_TRANSCRIPT_CHARS and len(lines) > 1:
+        # the user's request (first line) always stays; the oldest steps after it go first
+        head = lines[0]
+        tail = "\n".join(lines[1:])
+        body = head + "\n...\n" + tail[-max(MAX_TRANSCRIPT_CHARS - len(head), 2000):]
+    elif len(body) > MAX_TRANSCRIPT_CHARS:
         body = "...\n" + body[-MAX_TRANSCRIPT_CHARS:]
     parts = [f"Current date and time: {_now_text()}", "Tools:\n" + catalog_text(_relevant_tools(tools, query, body))]
     hints = _capability_hints(query)

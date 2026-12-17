@@ -50,6 +50,11 @@ def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subc
                 if injection.user_utterance_is_injection(cmd):
                     orch.speak("That reads like an instruction meant to override my rules, not a request, so I ignored it.")
                     return True
+                done = ui_mode.direct_press(orch, cmd)          # "click Save": one exact match, no AI call
+                if done:
+                    logger.info("[AGENT] interactive mode: %s (direct, no model call)", done)
+                    orch.speak("Done.")
+                    return True
                 logger.info("[AGENT] interactive mode: doing %r on screen", cmd)
                 try:
                     orch.send_to_ui("STATE", "THINKING")

@@ -33,6 +33,24 @@ RISKY = re.compile(
 BACKS_OUT = re.compile(r"^(?:cancel|no|not now|don['’]?t\b.*|keep\b.*|close|back|dismiss|never mind|ok(?:ay)?)$", re.I)
 
 
+# OpenSkydive (github.com/wr-web/openskydive, safety.py, Apache-2.0): commands never typed for anyone, and apps where
+# whatever is typed runs as a command.
+FORBIDDEN_TEXT = re.compile(
+    r"\brm\s+-[a-z]*r[a-z]*f?\s+(?:/|~|\*|[a-z]:\\?)(?:\s|$)|\bformat\s+[a-z]:|\bdiskpart\b|\bdrop\s+(?:table|database)\b|"
+    r"\bdel\s+/[sfq].*\s[a-z]:\\(?:\s|$)|\brmdir\s+/s\b.*\s[a-z]:\\(?:\s|$)|\bbcdedit\b|\bcipher\s+/w\b|"
+    r"\bvssadmin\s+delete\b|:\(\)\s*\{\s*:\|:&\s*\};:|\bmkfs(?:\.\w+)?\b|\bdd\s+if=.*\bof=/dev/",
+    re.I)
+ASK_TEXT = re.compile(r"\bgit\s+push\b.*(?:--force|-f\b)|\breg\s+delete\b|\bremove-item\b.*-recurse|\brm\s+-r|"
+                      r"\bshutdown\b|\btaskkill\b|\bnet\s+user\b|\bset-executionpolicy\b|\bcurl\b.*\|\s*(?:sh|bash|iex)|"
+                      r"\biwr\b.*\|\s*iex", re.I)
+COMMAND_APPS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "regedit", "mmc", "conhost", "wsl", "bash"}
+
+
+def forbidden_text(text: str) -> bool:
+    """Typed text that could wreck the PC: refused, never asked."""
+    return bool(FORBIDDEN_TEXT.search(text or ""))
+
+
 def risky(text: str) -> bool:
     return bool(RISKY.search(text or ""))
 
@@ -43,6 +61,8 @@ def needs_confirmation(element, action: str, text: str = "", dialog_text: str = 
     if action == "type":
         if "\n" in (text or "") or "\r" in (text or ""):
             return "the text has a line break, which can send it"
+        if ASK_TEXT.search(text or ""):
+            return "that text is a command that can delete, force or shut down things"
         return ""
     if action != "press":
         return ""
