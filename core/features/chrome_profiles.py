@@ -28,7 +28,8 @@ _SITES = {"gmail": "mail.google.com", "gemail": "mail.google.com", "g mail": "ma
           "drive": "drive.google.com", "youtube": "youtube.com", "meet": "meet.google.com"}
 _THEN_OPEN = re.compile(r"\s+(?:and|then|and\s+then)\s+(?:open|go\s+to|show)\s+(?:my\s+|the\s+)?"
                         r"(?P<site>[\w.-]+(?:\.[a-z]{2,}\S*)?)(?:\s+(?:in\s+(?:that|it|there|the\s+same)|there))?\W*$", re.I)
-_GENERIC = {"all", "every", "the", "this", "that", "google", "my", "all the", "both"}
+_GENERIC = {"all", "every", "the", "google", "my", "all the", "both"}
+_THIS = {"this", "that", "current", "the current", "same", "the same", "this one", "front", "the front"}
 
 
 def _ask_which(orch, hits) -> bool:
@@ -64,7 +65,14 @@ def handle(orch, command: str) -> bool:
     m = _OPEN.match(text)
     if m:
         who = (m.group("a") or m.group("b") or "").strip()
-        hits = cp.match(who, profiles)
+        if who.lower() in _THIS:                       # "open gmail in this chrome": the Chrome window in front
+            front = cp.front_profile(profiles)
+            if front is None:
+                orch.speak("Chrome isn't the window in front. Click on the Chrome window you mean, or say the profile.")
+                return True
+            hits = [front]
+        else:
+            hits = cp.match(who, profiles)
         if not hits:
             orch.speak(f"I don't have a Chrome profile called '{who}'. Say 'list my chrome profiles' to hear them.")
             return True
@@ -79,7 +87,14 @@ def handle(orch, command: str) -> bool:
     who = ((m.group("a") or m.group("b") or m.group("c")) if m else "") or ""
     if not who.strip() or who.strip().lower() in _GENERIC:
         return orch.handle_command("close chrome", is_subcommand=True) is not False
-    hits = cp.match(who, profiles)
+    if who.strip().lower() in _THIS:
+        front = cp.front_profile(profiles)
+        hits = [front] if front else []
+        if not hits:
+            orch.speak("Chrome isn't the window in front. Click on the Chrome window you mean, or say the profile.")
+            return True
+    else:
+        hits = cp.match(who, profiles)
     if not hits:
         orch.speak(f"I don't have a Chrome profile called '{who}'. Say 'which chrome profiles are open' to hear them.")
         return True

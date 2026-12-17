@@ -123,6 +123,23 @@ def match(query: str, profiles: list[Profile]) -> list[Profile]:
     return [p for s, p in scored if s == best]
 
 
+def front_profile(profiles: list[Profile]) -> Profile | None:
+    """The profile of the Chrome window in front ("this chrome"), or None when Chrome is not in front."""
+    import ctypes
+
+    from core.ui import uia
+    hwnd = ctypes.windll.user32.GetForegroundWindow()
+    win = next((w for w in uia.list_windows(60) if w.hwnd == int(hwnd)), None)
+    if win is None or win.process.lower() != "chrome.exe":
+        return None
+    pid = _window_profile_id(win.hwnd)
+    by_id = {p.folder.replace(" ", ""): p for p in profiles}
+    p = by_id.get(pid) or (by_id.get("Default") if not pid else None)
+    if p is not None:
+        p.windows = [win]
+    return p
+
+
 def close_windows(profile: Profile) -> int:
     import ctypes
     for w in profile.windows:

@@ -117,3 +117,16 @@ def test_open_then_site(chrome, monkeypatch):
     monkeypatch.setattr(feat.cp, "open_profile", lambda p, url="": opened.append((p.folder, url)) or True)
     feat.handle(Orch(True), "open chrome in my adya profile and open gemail in that")
     assert opened == [("Profile 50", "mail.google.com")]
+
+
+def test_this_chrome_means_the_window_in_front(chrome, monkeypatch):
+    feat, closed = chrome
+    opened = []
+    monkeypatch.setattr(feat.cp, "front_profile", lambda ps: next(p for p in ps if p.folder == "Profile 50"))
+    monkeypatch.setattr(feat.cp, "open_profile", lambda p, url="": opened.append((p.folder, url)) or True)
+    feat.handle(Orch(True), "open gmail in this chrome")
+    assert opened == [("Profile 50", "mail.google.com")]
+    monkeypatch.setattr(feat.cp, "front_profile", lambda ps: None)
+    o = Orch(True)
+    feat.handle(o, "open gmail in this chrome")
+    assert "isn't the window in front" in o.said[-1]
