@@ -125,7 +125,7 @@ def test_lookups_run_at_the_same_time(pc, monkeypatch):
 # ───────────── plans are checked before anything runs ─────────────
 @pytest.mark.parametrize("goal,steps,why", [
     ("x", [_step(1, "fly_away")], "no tool"),
-    ("x", [_step(1, "tell", text="$s2"), _step(2, "tell", text="a")], "not an earlier step"),
+    ("x", [_step(1, "tell", text="$s2"), _step(2, "tell", text="$s1")], "not an earlier step"),
     ("x", [_step(1, "save_file", content="a")], "needs 'name'"),
     ("x", [_step(1, "open_file", file="a.txt", loud="yes")], "no argument"),
     ("x", [_step(1, "web_answer", question="q"), _step(2, "open_file", file="$s1")], "only the user's words"),
@@ -575,3 +575,140 @@ def test_a_step_written_inside_for_each_is_understood_and_names_must_differ():
     assert (made.steps[1].do, made.steps[1].for_each) == ("rename_file", "$s1.items")
     made, why = plan.parse("rename every photo in downloads", raw % "holiday 1")
     assert made is None and "same name" in why
+
+
+def test_questions_the_planner_should_not_ask_are_refused():
+    for q in ("one short question", "Do you want to set a reminder for 6 PM?", "Should I open it?"):
+        made, why = plan.parse("make summary.html and remind me at 6 pm", json.dumps({"ask": q}))
+        assert made is None and "plan it" in why
+    made, _ = plan.parse("send it to sam", json.dumps({"ask": "Do you want the work address or the home address?"}))
+    assert made.kind == "ask"
+
+
+def test_step_fields_written_in_the_wrong_place_are_understood():
+    raw = {"steps": [{"id": "s1", "do": "list_files", "args": {"folder": "desktop", "pattern": "*.txt"}},
+                     {"id": "s2", "do": "delete_file", "args": {"file": "$item.path", "for_each": "$s1.items",
+                                                                "if": {"value": "$item.name", "op": "!=", "than": "todo.txt"}}},
+                     {"id": "s3", "do": "command", "command": "volume 10"}]}
+    made, why = plan.parse("delete all txt files on desktop except todo.txt, volume 10", json.dumps(raw))
+    assert made is not None, why
+    assert made.steps[1].for_each == "$s1.items" and made.steps[1].when["than"] == "todo.txt"
+    assert made.steps[2].args == {"command": "volume 10"}
+    made, why = plan.parse("volume 10", '{"steps":[{"id":"s1","do":"command","args":{}}]}')
+    assert made is None and "whole command in words" in why
+
+
+def test_a_folder_the_job_made_and_a_folder_in_the_file_name(tmp_path, monkeypatch):
+    from core.tasks import tools
+    from core.tasks.run import Ctx
+    desk, docs = tmp_path / "Desktop", tmp_path / "Documents"
+    (docs / "Pack").mkdir(parents=True)
+    desk.mkdir()
+    (desk / "notes.txt").write_text("milk eggs bread\n", encoding="utf-8")
+    monkeypatch.setattr(tools, "_shortcuts", lambda: {"desktop": str(desk), "documents": str(docs)})
+    ctx = Ctx(types.SimpleNamespace(files=types.SimpleNamespace(resolve_item=lambda n: ("", []))), goal="copy notes.txt into Pack in documents")
+    assert tools.folder_for(ctx, "Pack") == ""                              # not made by this job: unknown
+    ctx.made.append(str(docs / "Pack"))
+    assert tools.folder_for(ctx, "Pack") == str(docs / "Pack")
+    assert tools.locate(ctx, "desktop/notes.txt", "documents")[0] == str(desk / "notes.txt")
+    assert tools.read_file(ctx, {"name": "desktop/notes.txt"}).data["words"] == 3
+
+
+def test_a_saved_password_is_the_password_itself():
+    from core.tasks import tools
+    from core.tasks.run import Ctx
+    pw = tools.make_value(Ctx(None), {"what": "password", "length": "20"})
+    assert pw.ok and len(pw.text) == 20 and " " not in pw.text and pw.text not in pw.said
+    import uuid
+    assert uuid.UUID(tools.make_value(Ctx(None), {"what": "uuid"}).text)
+    assert not tools.make_value(Ctx(None), {"what": "password", "length": "2"}).ok
+
+
+def test_loose_plans_are_read_the_only_way_they_can_mean():
+    lst = {"id": "s1", "do": "list_files", "args": {"folder": "desktop", "pattern": "*.txt"}}
+
+    def made(step, goal="delete all txt files on desktop except todo.txt"):
+        return plan.parse(goal, json.dumps({"steps": [lst, {"id": "s2", **step}]}))
+    p, why = made({"do": "delete_file", "args": {"file": "$item.path"}, "if": {"value": "$item.name", "op": "not equals", "than": "todo.txt"}})
+    assert p is not None, why
+    assert p.steps[1].for_each == "$s1.items" and p.steps[1].when["op"] == "!="
+    p, why = made({"do": "copy_file", "args": {"file": "$s1.path", "to": "Pics"}}, "copy every text file into Pics")
+    assert p is None and "only its first file" in why
+    lst["args"]["order"] = "newest"
+    assert made({"do": "copy_file", "args": {"file": "$s1.path", "to": "Pics"}}, "copy the newest text file into Pics")[0] is not None
+
+
+def test_the_journal_never_stores_a_password(tmp_path):
+    from core.tasks.journal import Journal
+    from core.tasks.tools import Out
+    j = Journal(str(tmp_path / "j.db"))
+    n = j.start(plan.Plan("make a password", [plan.Step("s1", "make_value", {"what": "password"})]))
+    j.step(n, "s1", "done", Out(True, "S3cretValue!", "made a password", {"secret": True}))
+    assert b"S3cretValue!" not in b"".join(f.read_bytes() for f in tmp_path.iterdir())
+
+
+def test_a_mass_delete_never_takes_a_file_the_user_named():
+    lst = {"id": "s1", "do": "list_files", "args": {"folder": "desktop", "pattern": "*.txt"}}
+    kill = {"id": "s2", "do": "delete_file", "for_each": "$s1.items", "args": {"file": "$item.path"}}
+    goal = "borra todos los txt del escritorio menos todo.txt"            # no English "except" to find
+    for extra in ([], [{"id": "s3", "do": "tell", "args": {"text": "All but todo.txt are gone."}}],
+                  [{"id": "s3", "do": "rename_file", "args": {"file": "desktop/todo.txt", "new_name": "todo.txt"}}],
+                  [{"id": "s3", "do": "open_file", "args": {"file": "todo.txt"}}]):
+        made, why = plan.parse(goal, json.dumps({"steps": [lst, kill, *extra]}))
+        assert made is None and "would delete 'todo.txt'" in why
+    spared = {**kill, "if": {"value": "$item.name", "op": "!=", "than": "todo.txt"}}
+    assert plan.parse(goal, json.dumps({"steps": [lst, spared]}))[0] is not None
+    fresh = {"id": "s3", "do": "save_file", "args": {"name": "new.txt", "content": "hi"}}
+    assert plan.parse("delete all txt files, then write hi in new.txt", json.dumps({"steps": [lst, kill, fresh]}))[0] is not None
+
+
+def test_a_trigger_alone_tells_the_user():
+    made, why = plan.parse("tell me when notes.txt changes", '{"start":{"file_changed":"notes.txt"}}')
+    assert made is not None, why
+    assert made.start == {"file_changed": "notes.txt"} and made.steps[0].do == "tell"
+    assert plan.parse("at 6", '{"start":{"at":"18:00"}}')[0] is None
+
+
+def test_steps_in_the_wrong_order_and_leftovers_of_an_earlier_request():
+    made, why = plan.parse("report on the sun saved as sun.html", json.dumps({"steps": [
+        {"id": "s1", "do": "save_file", "args": {"name": "sun.html", "content": "$s2"}},
+        {"id": "s2", "do": "web_answer", "args": {"question": "the sun"}}]}))
+    assert made is not None, why
+    assert [s.id for s in made.steps] == ["s2", "s1"]
+    row = {"id": "s1", "do": "save_file", "args": {"name": "pass.txt", "content": "count.txt"}}
+    made, why = plan.parse("write the number in count.txt", json.dumps({"steps": [row]}), "save a password as pass.txt")
+    assert made is None and "earlier request" in why
+
+
+def test_a_refused_command_is_never_reported_as_done():
+    from core.tasks import tools
+    from core.tasks.run import Ctx
+    orch = types.SimpleNamespace(_agent_capture=None)
+
+    def refuse(_cmd):
+        orch._agent_capture.append("I changed nothing.")
+        orch._refused = True
+    orch.controller = types.SimpleNamespace(run_approved=refuse)
+    out = tools.command(Ctx(orch), {"command": "close all apps except chrome", "approved": True})
+    assert not out.ok and "did not work" in out.said
+
+
+def test_conditions_and_invented_values_do_not_hide_in_steps():
+    for cmd in ("if file size is more than 5 mb, then delete it, else open it", "open report.pdf unless it is bigger than 5 mb"):
+        made, why = plan.parse("open report.pdf unless it is bigger than 5 mb", json.dumps({"steps": [_step(1, "command", command=cmd)]}))
+        assert made is None and '"if" field' in why
+    assert plan.parse("open plan", json.dumps({"steps": [_step(1, "make_value", what="uuid")]}))[0] is None
+    assert "$s1.words" in plan.parse("count", json.dumps({"steps": [_step(1, "make_value", what="number")]}))[1]
+
+
+def test_show_me_first_holds_however_the_planner_was_reached(monkeypatch):
+    from core import tasks
+    from core.tasks import run as runner
+    seen = []
+    monkeypatch.setattr(tasks, "direct", lambda *a: plan.Plan("g", [plan.Step("s1", "tell", {"text": "x"})]))
+    monkeypatch.setattr(runner, "Runner", lambda o, p, ask_first=False: seen.append(ask_first) or types.SimpleNamespace(
+        run=lambda: types.SimpleNamespace(task=1, status="done", said="")))
+    orch = types.SimpleNamespace(speak=lambda *_a, **_k: None)
+    tasks.handle(orch, "organize my desktop but show me first")
+    tasks.handle(orch, "organize my desktop")
+    assert seen == [True, False]

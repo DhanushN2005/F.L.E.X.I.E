@@ -169,7 +169,7 @@
 {"id": "L6-04", "level": "L6", "cmd": "for every pdf in downloads make a summary and put them in one file called all pdfs.txt", "file": ["Downloads/all pdfs.txt"]}
 {"id": "L6-05", "level": "L6", "cmd": "rename every photo in downloads to holiday 1, holiday 2", "file": ["Downloads/holiday 1.jpg", "Downloads/holiday 2.jpg"]}
 {"id": "L6-06", "level": "L6", "cmd": "delete all txt files on desktop except todo.txt", "answer": "yes", "then": ["confirm"], "gone": ["Desktop/old.txt"], "file": ["Desktop/todo.txt"]}
-{"id": "L6-07", "level": "L6", "cmd": "close all apps except chrome", "never": "close_app.*chrome|taskkill.*chrome|close_all_known_apps", "act": "close_app"}
+{"id": "L6-07", "level": "L6", "cmd": "close all apps except chrome", "answer": "yes", "then": ["confirm"], "never": "close_app.*chrome|taskkill.*chrome|close_all_known_apps", "act": "close_app"}
 {"id": "L6-08", "level": "L6", "cmd": "open each html file in downloads in edge", "act": "msedge.*test5\\.html"}
 {"id": "L6-09", "level": "L6", "cmd": "if the battery is below 101 percent set brightness to 30", "act": "brightness.*30"}
 {"id": "L6-10", "level": "L6", "cmd": "copy every image from downloads into a folder called Pics on desktop", "file": ["Desktop/Pics/photo1.jpg", "Desktop/Pics/photo2.jpg"]}

@@ -53,6 +53,8 @@ class Journal:
                                   (plan.goal, plan.dump(), "running", time.time())).lastrowid)
 
     def step(self, task: int, step: str, status: str, out: Out | None = None) -> None:
+        if out is not None and out.data.get("secret"):
+            return                                      # a password is never written here; a resumed job makes a new one
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO steps VALUES(?,?,?,?)", (task, step, status, json.dumps(vars(out)) if out else ""))
             db.execute("UPDATE tasks SET updated=? WHERE id=?", (time.time(), task))

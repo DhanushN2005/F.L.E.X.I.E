@@ -1829,6 +1829,7 @@ class FlexieOrchestrator(UiMessages):
         self.speak(leftover.explain(left))
         ctl = getattr(self, "controller", None)
         if left.kind not in ("caution", "condition", "later", "unread") or not left.rest or not hasattr(ctl, "execute"):
+            self._refused = True                    # an approved step loses this status on its way back (core/tasks/tools.command)
             return "blocked"
         ctl._force_confirm_next = True
         try:

@@ -88,14 +88,14 @@ def runs_on_gpu(base_url: str | None = None) -> bool:
     reading a long request takes minutes.)"""
     base = (base_url or ollama_base_url()).rstrip("/")
     try:
-        with urllib.request.urlopen(f"{base}/api/ps", timeout=0.8) as r:
+        with urllib.request.urlopen(f"{base}/api/ps", timeout=3.0) as r:
             empty = not json.loads(r.read().decode("utf-8")).get("models")
         if empty:
             body = {"model": getattr(Config, "OLLAMA_MODEL", ""), "keep_alive": keep_alive()}
             req = urllib.request.Request(f"{base}/api/generate", json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=60.0) as r:
                 r.read()
-        with urllib.request.urlopen(f"{base}/api/ps", timeout=0.8) as r:
+        with urllib.request.urlopen(f"{base}/api/ps", timeout=3.0) as r:
             loaded = json.loads(r.read().decode("utf-8")).get("models", [])
     except Exception:  # noqa: BLE001
         return False

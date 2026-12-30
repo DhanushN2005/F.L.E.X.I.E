@@ -92,6 +92,9 @@ def handle(orch, goal: str, ask_first: bool = False) -> bool:
     last = getattr(getattr(orch, "ctx", None), "last_response", None)
     if isinstance(last, str) and last.strip():
         context = f"{context if isinstance(context, str) else ''}\nFlexie's last answer: {' '.join(last.split())[:500]}"
+    from core import leftover
+    left = leftover.find(goal, "app_op")
+    ask_first = ask_first or (left is not None and left.kind == "caution")      # "... but show me first", whichever way it came here
     orch._planned = (goal, time.monotonic())
     t0 = time.perf_counter()
     p, why = direct(orch, goal), ""

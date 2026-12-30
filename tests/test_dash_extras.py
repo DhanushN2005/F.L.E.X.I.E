@@ -198,6 +198,11 @@ def test_upload_needs_token_known_type_and_size(bridge, tmp_path):
     assert _req(bridge, "POST", "/upload", body=b"x", headers={**tok, "Host": "evil.example"})[0] == 421
 
 
+def test_a_refused_upload_always_gets_its_answer(bridge):
+    for _ in range(40):                                # used to be cut off now and then (WinError 10053)
+        assert _req(bridge, "POST", "/upload", body=b"x" * 5000, headers={"X-File-Name": "a.png"})[0] == 403
+
+
 def test_installable_app_manifest_and_worker(bridge):
     st, ct, body = _req(bridge, "GET", "/manifest.webmanifest")
     m = json.loads(body)

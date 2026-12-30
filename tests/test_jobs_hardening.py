@@ -1240,7 +1240,8 @@ class TestLauncher:
         monkeypatch.setattr(launcher.shutil, "which", lambda n: "/usr/bin/xdg-open")
         calls = []
         monkeypatch.setattr(launcher.subprocess, "Popen", lambda argv, **k: calls.append(argv))
-        assert launcher.open_folder(str(tmp_path))[0] is True and calls[0][0] == "/usr/bin/xdg-open"
+        assert launcher.open_folder(str(tmp_path))[0] is True
+        assert "/usr/bin/xdg-open" in [c[0] for c in calls]      # a git call of an earlier test's thread may land here too
 
         def boom(*a, **k):
             raise OSError("denied")

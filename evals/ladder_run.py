@@ -35,7 +35,22 @@ ROOT = Path(__file__).resolve().parent
 TASKS = ROOT / "tasks" / "ladder.jsonl"
 RESULTS = ROOT / "results"
 TIMEOUT = 25.0
-SEED = {"Downloads/report.pdf": "%PDF-1.4 fake", "Downloads/invoice.pdf": "%PDF-1.4 fake", "Downloads/test5.html": "<p>old</p>",
+def _pdf(text: str) -> str:
+    """A real one page PDF (the old stand-in could not be read by any program)."""
+    body = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET"
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            f"<< /Length {len(body)} >>\nstream\n{body}\nendstream", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, at = "%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        at.append(len(out))
+        out += f"{i} 0 obj\n{o}\nendobj\n"
+    table = "".join(f"{n:010d} 00000 n \n" for n in at)
+    return out + f"xref\n0 6\n0000000000 65535 f \n{table}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n"
+
+
+SEED = {"Downloads/report.pdf": _pdf("Sales rose 12 percent this year. Costs fell by 3 percent."),
+        "Downloads/invoice.pdf": _pdf("Invoice 41. Total 90 dollars."), "Downloads/test5.html": "<p>old</p>",
         "Downloads/notes.txt": "milk eggs bread", "Downloads/photo1.jpg": "jpg1", "Downloads/photo2.jpg": "jpg2",
         "Downloads/data.csv": "name,age\nSam,30\n", "Downloads/archive.zip": "PK", "Desktop/todo.txt": "call mom",
         "Desktop/old.txt": "old text", "Documents/plan.md": "# Plan", "Documents/resume.txt": "my resume"}
@@ -53,7 +68,7 @@ def seed(home: Path) -> None:
         shutil.rmtree(home / d, ignore_errors=True)
         (home / d).mkdir(parents=True, exist_ok=True)
     for rel, text in SEED.items():
-        (home / rel).write_text(text, encoding="utf-8")
+        (home / rel).write_text(text, encoding="utf-8", newline="\n")
 
 
 def snapshot(home: Path) -> dict[str, str]:

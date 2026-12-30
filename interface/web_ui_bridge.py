@@ -169,16 +169,28 @@ class _AuthedUIHandler(BaseHTTPRequestHandler):
     UPLOAD_EXT = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".pdf", ".docx", ".txt", ".md", ".csv", ".json",
                   ".py", ".js", ".ts", ".html", ".css", ".log"}
 
+    def _refuse(self, code: int, message: str | None = None) -> None:
+        """An error for a POST. What was sent is read first (a little, briefly): closing with unread data makes Windows cut the
+        connection, and the browser then sees a network error instead of the reason."""
+        try:
+            left = min(int(self.headers.get("Content-Length") or 0), 65536)
+            if left > 0:
+                self.connection.settimeout(1.0)
+                self.rfile.read(left)
+        except (OSError, ValueError):
+            pass
+        self.send_error(code, message)
+
     def do_POST(self):  # noqa: N802 - dashboard chat attachments only
         if not _host_allowed(self.headers.get("Host")):
-            self.send_error(421, "Misdirected Request")
+            self._refuse(421, "Misdirected Request")
             return
         if self.path.split("?", 1)[0] != "/upload":
-            self.send_error(404)
+            self._refuse(404)
             return
         token = self.headers.get("X-Flexie-Token") or ""
         if not token or not hmac.compare_digest(token, AUTH_TOKEN):
-            self.send_error(403)
+            self._refuse(403)
             return
         import json as _json
         import re as _re
@@ -193,7 +205,7 @@ class _AuthedUIHandler(BaseHTTPRequestHandler):
         name = _re.sub(r"[^\w.\- ]", "_", os.path.basename(unquote(self.headers.get("X-File-Name") or "file")))[:100]
         ext = os.path.splitext(name)[1].lower()
         if size <= 0 or size > MAX_ATTACH_BYTES or ext not in self.UPLOAD_EXT:
-            self.send_error(413 if size > MAX_ATTACH_BYTES else 415)
+            self._refuse(413 if size > MAX_ATTACH_BYTES else 415)
             return
         folder = uploads_dir()
         os.makedirs(folder, exist_ok=True)

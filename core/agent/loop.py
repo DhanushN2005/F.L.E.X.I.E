@@ -359,7 +359,10 @@ def _plan_on_this_pc(orch, query: str) -> bool:
         if tasks.mode() != "on" or (goal == query and time.monotonic() - when < 300):
             return False
         from core.inference.ollama import ollama_available, runs_on_gpu
-        return ollama_available() and runs_on_gpu() and tasks.handle(orch, query)
+        ready = ollama_available() and runs_on_gpu()
+        if not ready:
+            logger.info("[AGENT] the model on this PC is not used: it does not answer or is not on the graphics card")
+        return ready and tasks.handle(orch, query)
     except Exception as e:  # noqa: BLE001
         logger.warning("[AGENT] local plan failed: %s", type(e).__name__)
         return False
@@ -618,6 +621,8 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
                         return AgentResult(True, "done")
                     _say(orch, busy_words(orch))
                     return AgentResult(True, "model_unavailable")
+                if raw and (_REQUESTY.search(text or "") or _names_a_file(text)):
+                    orch._agent_undone = str(text).strip().lower()      # the chat reply that follows must not claim it was done
                 return AgentResult(False, "model_unavailable" if not raw else "unparsable")
             _say(orch, "I lost track of that request partway through. Please ask again for the part that is left.")
             return AgentResult(True, "unparsable")
@@ -772,6 +777,12 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
 
 MAX_BATCH = 4
 MAX_UI_BATCH = 4
+def claims_done(reply: str) -> bool:
+    """The reply says something was, or is being, done."""
+    return bool(_CLAIM.search(reply or "") or re.search(r"\b(?:done|on it|copied|moved|renamed|created|completed?|finished|taken care|"
+                                                        r"executed|set up|scheduled|(?:delet|copy|open|mov|creat|sav|clos|send)ing)\b", reply or "", re.I))
+
+
 _CLAIM = re.compile(r"\b(?:sent|saved|deleted|removed|posted|submitted|opened|closed|typed|entered|filled|clicked|"
                     r"pressed|selected|changed|updated|created|added|moved|renamed|played|paused|done|finished|"
                     r"completed|is\s+(?:now\s+)?(?:open|on|off|set))\b", re.I)

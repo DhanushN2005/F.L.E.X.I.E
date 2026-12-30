@@ -201,6 +201,8 @@ class _AnyCallable:
     def __call__(self, *a, **k):
         kind = ("read " if _READ_CALL.search(self._name) else "") + self._name
         RECORDER.add(kind, " ".join(str(x) for x in a)[:120])
+        if self._name.endswith(".screenshot") and a and str(a[0]).lower().endswith(".png"):      # a file appears, as on a real PC
+            Path(str(a[0])).write_bytes(b"\x89PNG\r\n\x1a\nsimulated screen")
         return _AnyCallable(self._name + "()")
 
     def __getattr__(self, attr):

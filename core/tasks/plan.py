@@ -17,7 +17,7 @@ from core.tasks.tools import TOOLS, S
 
 MAX_STEPS = 16
 REF = re.compile(r"\$(s\d{1,2}|item)(?:\.([a-z_]+))?")
-FACTS = frozenset({"path", "name", "stem", "folder", "count", "size_mb", "age_days", "items", "title", "n"})
+FACTS = frozenset({"path", "name", "stem", "folder", "count", "words", "lines", "size_mb", "age_days", "items", "title", "n"})
 FILE_TOOLS = frozenset({"screenshot", "save_file", "read_file", "move_file", "copy_file", "rename_file", "create_folder", "open_file", "unzip",
                         "zip_files"})
 OPS = ("contains", "not contains", ">=", "<=", "!=", "=", ">", "<", "exists", "missing")
@@ -68,7 +68,7 @@ SYSTEM = f"""You plan tasks for Flexie, a Windows assistant. The user may write 
 {{"steps":[{{"id":"s1","do":"tool","args":{{}}}}]}} | {{"single":true}} | {{"ask":"one short question"}}
 Tools (* = required):
 {_tool_lines(set(TOOLS) - {"on_screen"})}
-Linking: "$s1" in an arg = the text step s1 produced; $s1.path .name .count .items = its facts. Join several: "$s1\\n\\n$s2".
+Linking: "$s1" in an arg = the text step s1 produced; $s1.path .name .count .items = its facts ($s1.words .lines = how many, for a file that was read). Join several: "$s1\\n\\n$s2".
 Optional step fields: "for_each":"$s1.items" (args then use $item.path, $item.name, $item.stem, $item.n = 1, 2, 3..., e.g. {{"id":"s2","do":"rename_file","for_each":"$s1.items","args":{{"file":"$item.path","new_name":"trip $item.n"}}}}); an "if" there may test $item too, e.g. "all except a.txt" = $item.name != a.txt; "if":{{"value":"$s1.count","op":">","than":"0"}} with op one of {', '.join(OPS)}; "after":["s2"]; "ask_first":true when the user wants to see or approve before it happens.
 Optional top field "start" when it must run later or repeatedly: {{"in_minutes":10}} | {{"at":"18:00","every":"once|day|weekday|monday"}} | {{"file_in":"downloads","pattern":"*.zip"}} | {{"file_changed":"notes.txt"}} | {{"battery_below":20}} | {{"phrase":"standup"}}. With file_in / file_changed the file is $item.path.
 Rules:
@@ -128,8 +128,20 @@ def parse(goal: str, raw: str, known: str = "") -> tuple[Plan | None, str]:
     """(plan, "") or (None, what is wrong). ``known``: recent conversation, where an address may also come from."""
     d = _first_json(re.sub(r"\$(s\d{1,2})(?:\.items)?\[0\]", r"$\1", raw or ""))          # "the first one": $s1.path is that already
     if d is None:
-        return None, "no JSON object with steps"
+        when = re.search(r'\{\s*"start"\s*:\s*(\{[^{}]*\})\s*\}', raw or "")          # only a trigger: "tell me when notes.txt changes"
+        try:
+            start = json.loads(when[1]) if when else {}
+        except ValueError:
+            start = {}
+        if not (start.get("file_in") or start.get("file_changed")):
+            return None, "no JSON object with steps" + (": \"start\" also needs \"steps\", what to do then" if when else "")
+        d = {"start": start, "steps": [{"id": "s1", "do": "tell", "args": {
+            "text": "$item.name has changed." if start.get("file_changed") else "$item.name has arrived."}}]}
     if isinstance(d.get("ask"), str) and d["ask"].strip():
+        if d["ask"].strip().lower().rstrip("?.") == "one short question":
+            return None, "\"one short question\" is only the format; the request is clear enough, so plan it"
+        if re.match(r"(?:do you want|would you like|should i|shall i)\b", d["ask"].strip(), re.I) and not re.search(r"\bor\b", d["ask"]):
+            return None, "the user already asked for this, so do not ask again; plan it (\"ask_first\":true if they want to see it first)"
         odd = _stranger(d["ask"], goal)
         if odd:
             return None, f"the question is about {odd!r}, which is not in the request; plan the request itself"
@@ -141,8 +153,12 @@ def parse(goal: str, raw: str, known: str = "") -> tuple[Plan | None, str]:
         return None, "steps must be a non-empty list"
     if len(rows) > MAX_STEPS:
         return None, f"at most {MAX_STEPS} steps; use for_each for repeated work"
+    from core import leftover
+    rows = _in_order(rows)
     steps: list[Step] = []
     seen: dict[str, Step] = {}
+    first = d.get("start") if isinstance(d.get("start"), dict) else {}
+    arriving = bool(first.get("file_in") or first.get("file_changed"))            # $item is then the file that arrived
     for n, row in enumerate(rows, 1):
         if not isinstance(row, dict):
             return None, f"step {n} is not an object"
@@ -158,7 +174,14 @@ def parse(goal: str, raw: str, known: str = "") -> tuple[Plan | None, str]:
                 f"; it is a field of an ordinary step: {{\"id\":\"{sid}\",\"do\":\"<a tool>\",{field},\"args\":{{...}}}}" if field else "")
         if sid in seen or not re.fullmatch(r"s\d{1,2}", sid):
             return None, f"{sid}: ids must be s1, s2, ... and different"
-        args = row.get("args") if isinstance(row.get("args"), dict) else {}
+        args = dict(row["args"]) if isinstance(row.get("args"), dict) else {}
+        for k in ("if", "for_each", "after", "ask_first"):            # a step field written among the arguments
+            if k in args and k not in tool.params and k + "*" not in tool.params:
+                row = {k: args.pop(k), **{a: b for a, b in row.items() if a != k or b}}
+        for p in tool.params:                                          # an argument written beside "args"
+            k = p.rstrip("*")
+            if k not in args and isinstance(row.get(k), str) and row[k].strip():
+                args[k] = row[k]
         names = {p.rstrip("*"): p.endswith("*") for p in tool.params}
         clean = {}
         for k, v in args.items():
@@ -169,24 +192,43 @@ def parse(goal: str, raw: str, known: str = "") -> tuple[Plan | None, str]:
             clean[k] = "\n\n".join(str(x) for x in v) if isinstance(v, list) else str(v)
         for k, need in names.items():
             if need and not clean.get(k, "").strip():
-                return None, f"{sid}: {do} needs {k!r}"
+                return None, f"{sid}: {do} needs {k!r}" + (', the whole command in words: "args":{"command":"volume 10"}' if do == "command" else "")
         cond = row.get("if") or {}
+        if isinstance(cond, dict) and isinstance(cond.get("op"), str):
+            op = " ".join(cond["op"].lower().replace("_", " ").split())
+            cond = {**cond, "op": _SAME_OP.get(op, op)}
         if cond and (not isinstance(cond, dict) or cond.get("op") not in OPS or "value" not in cond):
             return None, f"{sid}: if needs value, op ({', '.join(OPS)}) and than"
         after = [str(x) for x in (row.get("after") or [])] if isinstance(row.get("after"), list) else []
         st = Step(sid, do, clean, after, str(row.get("for_each") or ""), {k: str(v) for k, v in cond.items()}, row.get("ask_first") is True)
-        _each(st, seen)
+        if not arriving:
+            _each(st, seen)
+        many = re.match(r"\$(s\d{1,2})(?:\.path)?$", st.args.get("file", "").strip()) if not st.for_each else None
+        if many and "[0]" not in (raw or "") and many[1] in seen and seen[many[1]].do == "list_files" and not {"limit", "order"} & set(seen[many[1]].args):
+            return None, (f"{sid}: {many[1]} is a list, and this would use only its first file. For every file add "
+                          f"\"for_each\":\"${many[1]}.items\" and use $item.path; for one file give {many[1]} \"limit\":\"1\"")
         if st.for_each and do == "rename_file" and "$item" not in clean["new_name"]:
             return None, f"{sid}: every file would get the same name; use one step with a different name for each, like \"trip $item.n\""
         err = _check_refs(st, tool, seen, bool(isinstance(d.get("start"), dict) and
                                                (d["start"].get("file_in") or d["start"].get("file_changed"))))
         if err:
             return None, f"{sid}: {err}"
+        if do == "command":
+            left = leftover.find(clean["command"], "app_op")
+            if re.match(r"(?:if|unless|when)\b", clean["command"].strip(), re.I) or (left is not None and left.kind == "condition"):
+                return None, f"{sid}: a command is one plain action; put the condition in the \"if\" field of the step, and add no action the user did not ask for"
+        if do == "make_value" and re.search(r"uuid|guid", clean["what"], re.I) and not re.search(r"uuid|guid|\bids?\b", goal, re.I):
+            return None, f"{sid}: nobody asked for a uuid; leave that step out"
+        if do == "make_value" and not re.search(r"uuid|guid|pass", clean["what"], re.I):
+            return None, f"{sid}: make_value only makes a password or a uuid; counts are facts of a file that was read: $s1.words, $s1.lines"
         if do == "mail_draft" and clean["to"].lower() not in f"{goal}\n{known}".lower():
             return None, f"{sid}: the address {clean['to']!r} was not given by the user; ask for it"
         steps.append(st)
         seen[sid] = st
-    flat = json.dumps([s.args for s in steps], ensure_ascii=False)
+    flat = json.dumps([[s.args, s.when] for s in steps if s.do != "tell"], ensure_ascii=False)      # talking about a file is not using it
+    err = _spared(goal, steps) or _left_over(goal, known, steps)
+    if err:
+        return None, err
     start = d.get("start") if isinstance(d.get("start"), dict) else {}
     cannot = str(d.get("cannot") or "").strip()[:300]
     for name in _named_files(goal):
@@ -204,8 +246,61 @@ def parse(goal: str, raw: str, known: str = "") -> tuple[Plan | None, str]:
     return Plan(goal, steps, cannot=cannot, start=start), ""
 
 
+def _in_order(rows: list) -> list:
+    """Steps written before the step they use are moved behind it; a circle is left as it is, for the check to refuse."""
+    left, out, done = list(rows), [], set()
+    ids = {str(r.get("id")) for r in rows if isinstance(r, dict)}
+    while left:
+        for r in left:
+            uses = {m for m in re.findall(r"\$(s\d{1,2})", json.dumps(r))} if isinstance(r, dict) else set()
+            if not (uses & ids) - done:
+                break
+        else:
+            return rows
+        left.remove(r)
+        out.append(r)
+        done.add(str(r.get("id")) if isinstance(r, dict) else "")
+    return out
+
+
+_MAKES = {"save_file": "name", "screenshot": "name", "create_folder": "name", "zip_files": "name", "rename_file": "new_name"}
+
+
+def _spared(goal: str, steps: list[Step]) -> str:
+    """"Delete all ... except todo.txt": a file the user named must not go down with a whole list unnoticed, in any wording or language."""
+    for i, st in enumerate(steps):
+        if st.do != "delete_file" or not st.for_each:
+            continue
+        source = next((s for s in steps if s.id == st.for_each.lstrip("$").split(".")[0]), st)
+        ok = json.dumps([st.when, source.args, [s.args for s in steps[:i] if s.do != "tell"],
+                         [s.args.get(_MAKES[s.do], "") for s in steps if s.do in _MAKES and s.args.get("file", "") != s.args.get(_MAKES[s.do], "")
+                          and not s.args.get("file", "").lower().endswith(s.args.get(_MAKES[s.do], "").lower() or "?")]], ensure_ascii=False).lower()
+        for name in _named_files(goal):
+            if name.lower() not in ok:
+                return (f"{st.id} would delete {name!r} too. If it must stay, add to {st.id}: "
+                        f"\"if\":{{\"value\":\"$item.name\",\"op\":\"!=\",\"than\":\"{name}\"}}")
+    return ""
+
+
+def _left_over(goal: str, known: str, steps: list[Step]) -> str:
+    """A file to be made that only the earlier conversation named, while this request names its own files."""
+    mine = [n.lower() for n in _named_files(goal)]
+    old = [n.lower() for n in _named_files(known or "")]
+    for s in steps:
+        name = s.args.get("name", "").lower()
+        if s.do in ("save_file", "screenshot") and mine and name in old and name not in mine:
+            return f"{s.id}: {name!r} belongs to an earlier request; plan only the new one"
+    return ""
+
+
+_SAME_OP = {"==": "=", "equals": "=", "equal": "=", "is": "=", "eq": "=", "<>": "!=", "!==": "!=", "ne": "!=", "is not": "!=", "not equal": "!=",
+            "not equals": "!=", "not equal to": "!=", "not": "!=", "greater than": ">", "gt": ">", "less than": "<", "lt": "<", "gte": ">=",
+            "lte": "<=", "does not contain": "not contains", "not exists": "missing", "does not exist": "missing"}
+
+
 def _each(st: Step, seen: dict[str, Step]) -> None:
-    """A whole list given where one file belongs ("file":"$s1.items") can only mean: do this for each of them."""
+    """A whole list given where one file belongs ("file":"$s1.items"), or "$item" without saying of which list when there is only
+    one: both can only mean "do this for each of them"."""
     if st.for_each or st.do == "zip_files":
         return
     for key in ("file", "path"):
@@ -213,6 +308,9 @@ def _each(st: Step, seen: dict[str, Step]) -> None:
         if m and m[1] in seen and seen[m[1]].do == "list_files":
             st.for_each, st.args[key] = f"${m[1]}.items", "$item.path"
             return
+    lists = [sid for sid, s in seen.items() if s.do == "list_files"]
+    if len(lists) == 1 and any("$item" in v for v in [*st.args.values(), *st.when.values()]):
+        st.for_each = f"${lists[0]}.items"
 
 
 def _check_refs(st: Step, tool, seen: dict[str, Step], arriving: bool = False) -> str:

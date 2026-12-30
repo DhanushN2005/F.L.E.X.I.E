@@ -942,6 +942,8 @@ class Brain:
         if img_path:  # offline, or no cloud vision answered: the local text models cannot see images
             return _Uncacheable(VISION_UNAVAILABLE_MSG)
 
+        if skip_local:                              # the caller asks the model on this PC itself, with its own time limit
+            return self._final_failure(prompt, online, validate, invalid, allow_search)
         # Local Ollama reasoning (deepseek-r1) - preferred when available
         try:
             ollama_reason = self._ollama_reasoning(prompt, sys_p, history)
@@ -949,7 +951,7 @@ class Brain:
                 return ollama_reason
         except Exception as e:
             logging.debug("[core/brain.py] Ollama reasoning swallowed: %s", e)
-        ollama_res = self._ask_ollama(prompt)
+        ollama_res = self._ask_ollama(prompt, sys_p, history, max_tokens)
         if accept(ollama_res):
             return ollama_res
         return self._final_failure(prompt, online, validate, invalid, allow_search)
@@ -1112,27 +1114,10 @@ class Brain:
             logging.debug("[core/brain.py:local] Swallowed exception: %s: %s", type(e).__name__, e)
         return None
 
-    def _ask_ollama(self, prompt: str) -> str | None:
-        """Tries to get a response from a local Ollama instance."""
-        if not self._ollama_available():
-            return None
-        try:
-            import requests
-            payload = {
-                "model": Config.OLLAMA_MODEL,
-                "prompt": f"{self.system_prompt}\n\nUser: {prompt}\n{Config.NAME}:",
-                "stream": False
-            }
-            response = requests.post(Config.OLLAMA_URL, json=payload, timeout=10)
-            if response.status_code == 200:
-                text = response.json().get("response", "").strip()
-                return text or None
-            err_msg = response.json().get("error", "Unknown Ollama Error")
-            logger.warning("[Ollama Error %s]: %s", response.status_code, _safe(err_msg))
-        except Exception as e:
-            logging.debug("[core/brain.py] ollama request failed: %s: %s", type(e).__name__, e)
-            logger.warning("[Ollama Connection Error]: %s", _safe(e))
-        return None
+    def _ask_ollama(self, prompt: str, sys_p: str = "", history=None, max_tokens: int | None = None) -> str | None:
+        """The last try on this PC, with the caller's own instructions (without them the model only chats, and "does" things)."""
+        return self._ask_local_engine(prompt, sys_p or self.system_prompt, max_tokens, history,
+                                      timeout=float(getattr(Config, "LOCAL_LLM_TIMEOUT", 30.0)))
 
     @staticmethod
     def _ollama_base() -> str:

@@ -243,6 +243,10 @@ def handle_conversational(orch, c):
         logging.debug("[dispatcher] session context skipped: %s: %s", type(_e).__name__, _e)
     max_tokens = modes.max_tokens_for(orch.current_mode)
     history = _conversation_history(orch, c)
+    undone, orch._agent_undone = getattr(orch, "_agent_undone", None), None
+    undone = isinstance(undone, str) and undone == str(c).strip().lower()
+    if undone:                                      # asked to do something, no usable plan came: heard whole before it is spoken
+        sys_p += "\n\nYou have done NOTHING for this message and cannot act here. Never say or imply that anything was done."
     chunks = []
     buffer = ""
     flush_count = 0
@@ -257,6 +261,8 @@ def handle_conversational(orch, c):
         ):
             chunks.append(chunk)
             buffer += chunk
+            if undone:
+                continue
             orch.send_to_ui("PARTIAL", buffer)
             flush_count += 1
             m = re.search(r'[.!?](\s+|$)', buffer)
@@ -270,6 +276,10 @@ def handle_conversational(orch, c):
         logging.warning("[dispatcher] the answer broke off: %s: %s", type(e).__name__, e)
         broke_off = True
     response = "".join(chunks)
+    if undone:
+        from core.agent.loop import claims_done
+        if claims_done(response):
+            response = buffer = "I couldn't work out how to do that, so I did nothing. Could you say it another way?"
     if not response.strip():
         # Every provider failed or returned nothing: never answer with silence.
         orch.speak("Sorry, I couldn't get an answer from my language model just now. "
