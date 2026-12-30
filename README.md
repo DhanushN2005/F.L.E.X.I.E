@@ -51,11 +51,12 @@ The first command checks for anything missing. The second starts Flexie with its
 
 Say **"start interactive mode"** and Flexie works in the window in front of you: "click reload", "type laptops in the search box and press enter".
 
-- **Stop or pause:** press Esc twice to stop. Using your own mouse or keyboard pauses it.
-- **Guide mode** shows where to click but never clicks. **Dry run** says what it would do.
+- **Stop or pause:** a bar at the top shows the current step with a **Stop** button; Esc twice also stops. Using your own mouse or keyboard pauses it.
+- **Checks before "done":** it compares the screen with what it did, and tells you when it couldn't confirm the result.
+- **Guide mode** shows where to click with arrows, circles and labels, but never clicks. **Dry run** says what it would do.
 - **Private mode** captures only the app in front. **Background mode** leaves your mouse and keyboard free.
 
-While it is on, screenshots of your screen can go to your vision AI provider. Set `FLEXIE_UI_SCREEN=off` to prevent that.
+It works from the window's list of controls. If it needs to see the screen, it asks before the first picture goes to Gemini. Say "stop sharing my screen" to take that back.
 
 ## Several API keys
 

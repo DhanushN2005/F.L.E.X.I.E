@@ -127,6 +127,8 @@ class Element:
             bits.append("[password field]")
         if not self.enabled:
             bits.append("[disabled]")
+        if self.role == "checkbox" and "checked" not in self.state.split():
+            bits.append("[not checked]")                 # said outright: a missing tag was read as "unknown"
         for st in self.state.split():
             bits.append(f"[{st}]")
         if self.layer:
@@ -189,14 +191,22 @@ _FLEXIE_PIDS: dict = {}
 
 
 def flexie_pids() -> set[int]:
-    """Flexie's own processes: this one and the ones it started (the panel, interface/ui.py, runs as a child)."""
+    """Flexie's own processes: this one and its Python children (the panel, interface/ui.py, runs as a child). A program
+    Flexie opened for the user (Notepad, Chrome) is a child too, but it is the user's window, never Flexie's."""
     import os
+    import sys
     now = time.monotonic()
     if now - _FLEXIE_PIDS.get("at", -99.0) > 10.0:
         pids = {os.getpid()}
         try:
             import psutil
-            pids |= {c.pid for c in psutil.Process().children(recursive=True)}
+            own = {"python.exe", "pythonw.exe", os.path.basename(sys.executable).lower()}
+            for c in psutil.Process().children(recursive=True):
+                try:
+                    if c.name().lower() in own:
+                        pids.add(c.pid)
+                except psutil.Error:                     # it just ended
+                    pass
         except Exception:  # noqa: BLE001
             pass
         _FLEXIE_PIDS.update(at=now, pids=pids)

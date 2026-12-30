@@ -17,6 +17,7 @@ Guarantees:
 from __future__ import annotations
 
 import datetime as _dt
+import itertools
 import json
 import logging
 import os
@@ -483,6 +484,40 @@ def _system_prompt(query: str) -> str:
     return SYSTEM_PROMPT
 
 
+def _live_step(orch, brain, tools: dict[str, Tool], prompt: str, transcript: list[str], guard: LoopGuard,
+               epoch: int) -> tuple[str, str | None]:
+    """Ask for the next on-screen steps and run each one as soon as the model has written it (core/agent/live.py).
+    Returns (reply text, outcome of _run_ui_batch). Outcome None: nothing was run, so the reply is handled as usual;
+    with '' text the caller makes its normal call. Needs no screenshot: vision replies are not streamed."""
+    if os.environ.get("FLEXIE_UI_STREAM", "on").strip().lower() in ("0", "off", "false", "no") or \
+            not callable(getattr(brain, "ask_stream", None)) or not _cloud_first():
+        return "", None
+    try:
+        from core.ui import mode as ui_mode
+        if not ui_mode.active(orch) or ui_mode.frame_for_agent(orch):
+            return "", None
+        system = ui_mode.UI_SYSTEM + ui_mode.windows_text(orch) + ui_mode.app_notes_text()
+    except Exception:  # noqa: BLE001
+        return "", None
+    from core.agent.live import LiveReply
+    live = LiveReply(lambda: brain.ask_stream(prompt, system_override=system, max_tokens=UI_MAX_TOKENS, live_only=True))
+    try:
+        def stopped() -> bool:
+            return _stopped(orch, epoch)
+        steps = live.actions(stopped)
+        first = next(steps, None)
+        outcome = None
+        if first is not None and getattr(tools.get(first.get("tool")), "risk", "read") != "read" and \
+                str(first.get("tool", "")).startswith("ui_"):
+            outcome = _run_ui_batch(orch, tools, itertools.chain([first], steps), transcript, guard, epoch)
+        text = live.text if outcome not in (None, "ok") else live.rest(stopped)
+        if outcome is None and parse_action(text) is None:
+            text = ""                                   # cut off or unreadable: the normal call checks its JSON
+        return text, outcome
+    finally:
+        live.close()
+
+
 def _ask_model(orch, brain, prompt: str, query: str = "") -> str | None:
     system = _system_prompt(query)
     out_tokens = 500
@@ -526,6 +561,33 @@ def _ask_model(orch, brain, prompt: str, query: str = "") -> str | None:
 def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, transcript: list[str] | None = None,
         max_steps: int = MAX_STEPS, budget_seconds: float = BUDGET_SECONDS, dry_run: bool = False) -> AgentResult:
     """Run the loop for one user request (or resume it with ``transcript`` after the user answered a question)."""
+    try:
+        return _run(orch, text, tools, brain, transcript, max_steps, budget_seconds, dry_run)
+    finally:
+        from core.ui import mode as ui_mode
+        ui_mode.show_status(orch, "")                   # the task is over: the status bar goes (also after "stop")
+
+
+def _loop_words(orch) -> str:
+    done = ""
+    if _on_screen(orch):
+        from core.ui import mode as ui_mode
+        done = ui_mode.did_text(orch)
+    if done:                                            # it may well have worked: say what was done, not only that it stopped
+        return f"I stopped because I kept getting the same result. So far I {done}. Please check if that is what you wanted."
+    return "I keep getting the same result, so I stopped instead of looping. Can you say it a different way?"
+
+
+def _say_refused(orch, transcript: list[str]) -> None:
+    """An on-screen step stopped the run: say why. It used to end in silence after a "no"."""
+    last = next((t for t in reversed(transcript) if t.startswith("OBSERVATION")), "")
+    if re.search(r"\snot done: ", last):
+        _say(orch, "Okay, I didn't do that.")
+    elif re.search(r"\spaused: ", last):
+        _say(orch, "I paused because you are using the mouse or keyboard. Say it again when you're ready.")
+
+
+def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_seconds: float, dry_run: bool) -> AgentResult:
     brain = brain or getattr(orch, "brain", None)
     if brain is None:
         return AgentResult(False, "no_brain")
@@ -557,6 +619,12 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
     ui_nudges = 0
     waits = 0
     claim_checked = False
+    doubted = False
+    if ui_on and getattr(orch, "ui_mode", None):
+        if len(transcript) == 1 or not orch.ui_mode.get("did"):
+            ui_mode.new_task(orch)
+        orch.ui_mode["task"] = True
+        ui_mode.show_status(orch, text)
     if ui_on:                                           # on-screen work takes more, smaller steps
         max_steps, budget_seconds = max(max_steps, UI_MAX_STEPS), max(budget_seconds, UI_BUDGET_SECONDS)
     recent: list[str] = []
@@ -580,11 +648,16 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
             transcript.append("USER_SAID (while you were working; it changes or adds to the task, follow it): "
                               + " / ".join(said))
 
-        raw = _ask_model(orch, brain, _build_prompt(orch, tools, transcript, text), text)
+        prompt = _build_prompt(orch, tools, transcript, text)
+        raw, live = _live_step(orch, brain, tools, prompt, transcript, guard, epoch) if ui_on and not dry_run else ("", None)
+        if live is None and not raw:
+            raw = _ask_model(orch, brain, prompt, text)
         if time.monotonic() - started > budget_seconds and did_something:
             _say(orch, "That is taking too long, so I stopped. Tell me which part you want me to retry.")
             return AgentResult(True, "timeout")
         action, parse_err = parse_action_with_error(raw) if raw else (None, "empty reply")
+        if live is not None and (action is None or not isinstance(action.get("tools"), list)):
+            action = {"tools": []}                      # its steps already ran; the rest of the reply is not needed
         if not raw and ui_on and waits < MAX_RATE_WAITS and \
                 time.monotonic() - started + RATE_WAIT_SECONDS < budget_seconds:
             waits += 1                              # every provider is cooling down (rate limit): wait, then retry
@@ -632,15 +705,16 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
             return AgentResult(False, "shadow:" + json.dumps(action)[:900])
 
         # Interactive mode: several on-screen actions in one reply, run in order (OpenSky's turn batching).
-        if ui_on and isinstance(action.get("tools"), list) and not isinstance(action.get("tool"), str) and \
-                _is_ui_batch(tools, action["tools"]):
-            outcome = _run_ui_batch(orch, tools, action["tools"], transcript, guard, epoch)
+        if live is not None or (ui_on and isinstance(action.get("tools"), list) and
+                                not isinstance(action.get("tool"), str) and _is_ui_batch(tools, action["tools"])):
+            outcome = live or _run_ui_batch(orch, tools, action["tools"], transcript, guard, epoch)
             if outcome in ("ok", "partial"):
                 did_something = True
             if outcome == "loop":
-                _say(orch, "I keep getting the same result, so I stopped instead of looping. Can you say it a different way?")
+                _say(orch, _loop_words(orch))
                 return AgentResult(True, "loop")
             if outcome == "stop":
+                _say_refused(orch, transcript)
                 return AgentResult(True, "waiting_for_user")
             if _stopped(orch, epoch):
                 return AgentResult(True, "stopped")
@@ -682,11 +756,21 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
                 return AgentResult(False, "final_without_action")
             final = action["final"].strip()
             if ui_on and not claim_checked and _unproven_claim(final, transcript):
-                claim_checked = True                    # Opendive's verifier: no "sent / saved" without evidence
+                claim_checked = doubted = True          # Opendive's verifier: no "sent / saved" without evidence
                 transcript.append("SYSTEM: you said it is done, but the screen did not change after your last action "
                                   "(or the text did not arrive), so it may not have worked. Check with ui_look or ui_read, "
                                   "then say truthfully what happened.")
                 continue
+            if ui_on and did_something:
+                found = ui_mode.doubts(orch, final)     # the run's own record against the screen (core/ui/proof.py)
+                if found and not doubted and step < max_steps - 1:
+                    doubted = True
+                    transcript.append("SYSTEM: you said it is done, but on screen " + "; ".join(f.why for f in found) +
+                                      ". Look, finish or correct it if that is wrong, then say truthfully what happened.")
+                    continue
+                hard = [f.why for f in found if f.hard]
+                if hard:
+                    final = final.rstrip(".! ") + ". But I couldn't confirm it: " + "; ".join(hard) + "."
             if final and not _restates(final, getattr(orch, "_cmd_replies", None)):
                 _say(orch, final)
             return AgentResult(True, "final")
@@ -702,7 +786,7 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
         if isinstance(action.get("tools"), list) and not isinstance(action.get("tool"), str):
             problem = _run_read_batch(orch, tools, action["tools"], transcript, guard)
             if problem == "loop":
-                _say(orch, "I keep getting the same result, so I stopped instead of looping. Can you say it a different way?")
+                _say(orch, _loop_words(orch))
                 return AgentResult(True, "loop")
             if problem:
                 transcript.append(f"OBSERVATION: error - {problem}")
@@ -730,7 +814,7 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
         if verdict.blocked:
             logger.info("[AGENT] loop guard blocked %s (%s)", name, verdict.kind)
             if guard.should_abort():
-                _say(orch, "I keep getting the same result, so I stopped instead of looping. Can you say it a different way?")
+                _say(orch, _loop_words(orch))
                 return AgentResult(True, "loop")
             transcript.append(f"OBSERVATION: {verdict.message}")
             continue
@@ -769,6 +853,8 @@ def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, trans
             pass
         transcript.append(f"OBSERVATION: {'ok' if result.ok else 'error'} - {safe_text}")
         if result.stop:
+            if ui_on:
+                _say_refused(orch, transcript)
             return AgentResult(True, "waiting_for_user")
 
     _say(orch, "I could not finish that within the step limit. Tell me what is still missing and I will continue.")
@@ -823,23 +909,47 @@ def _run_ui_batch(orch, tools: dict[str, Tool], batch: list, transcript: list[st
     """Run up to MAX_UI_BATCH on-screen actions in order. Stops at the first failure, pause, stop request or
     confirmation refusal, and when the screen changed before an action that uses the old #numbers.
     Returns 'ok' (all ran), 'partial', 'none', 'stop' (wait for the user) or 'loop'."""
-    if len(batch) > MAX_UI_BATCH:
-        transcript.append(f"OBSERVATION: error - at most {MAX_UI_BATCH} actions in one 'tools' list")
-        return "none"
-    checked = []
-    for item in batch:
-        tool = tools.get(item["tool"])
-        if tool is None:
-            transcript.append(f"OBSERVATION: error - unknown tool '{item['tool']}'")
-            return "none"
+    def check(item) -> tuple | None:
+        name = item.get("tool") if isinstance(item, dict) else None
+        tool = tools.get(name)
+        if tool is None or not str(name).startswith("ui_"):
+            transcript.append(f"OBSERVATION: error - unknown tool '{name}'")
+            return None
         ok, args, err = validate_args(tool, item.get("args"))
         if not ok:
-            transcript.append(f"OBSERVATION: error - {item['tool']}: {err}")
+            transcript.append(f"OBSERVATION: error - {name}: {err}")
+            return None
+        return tool, args
+
+    live = not isinstance(batch, list)                  # steps still arriving: each is checked when it comes
+    checked: list = []
+    if not live:
+        if len(batch) > MAX_UI_BATCH:
+            transcript.append(f"OBSERVATION: error - at most {MAX_UI_BATCH} actions in one 'tools' list")
             return "none"
-        checked.append((tool, args))
-    transcript.append("ASSISTANT: " + json.dumps({"tools": [{"tool": t.name, "args": a} for t, a in checked]})[:600])
+        for item in batch:
+            pair = check(item)
+            if pair is None:
+                return "none"
+            checked.append(pair)
+        transcript.append("ASSISTANT: " + json.dumps({"tools": [{"tool": t.name, "args": a} for t, a in checked]})[:600])
     ran = 0
-    for k, (tool, args) in enumerate(checked):
+    changed = False
+    for k, item in enumerate(batch):
+        if live:
+            if k >= MAX_UI_BATCH:
+                transcript.append(f"OBSERVATION: only {MAX_UI_BATCH} actions run from one list; the rest was not run")
+                return "partial"
+            pair = check(item)
+            if pair is None:
+                return "partial" if ran else "none"
+            if changed and "id" in pair[1]:
+                transcript.append("OBSERVATION: the screen changed, so the rest of the list (which used the old "
+                                  "#numbers) was not run: use the new numbers")
+                return "partial"
+            transcript.append("ASSISTANT: " + json.dumps({"tool": pair[0].name, "args": pair[1]})[:600])
+            checked.append(pair)
+        tool, args = checked[k]
         if _stopped(orch, epoch):
             transcript.append("OBSERVATION: stopped by the user; the rest was not run")
             return "partial" if ran else "none"
@@ -863,7 +973,8 @@ def _run_ui_batch(orch, tools: dict[str, Tool], batch: list, transcript: list[st
                 orch._agent_tainted = True
             except Exception:  # noqa: BLE001
                 pass
-        transcript.append(f"OBSERVATION ({k + 1}/{len(checked)} {tool.name}): {'ok' if result.ok else 'error'} - {safe_text}")
+        changed = changed or "(the screen changed)" in result.text
+        transcript.append(f"OBSERVATION ({k + 1}{'' if live else f'/{len(checked)}'} {tool.name}): {'ok' if result.ok else 'error'} - {safe_text}")
         rest = checked[k + 1:]
         if result.stop:
             return "stop"

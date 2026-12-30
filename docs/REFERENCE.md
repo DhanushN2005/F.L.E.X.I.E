@@ -13,6 +13,8 @@ Detailed tables moved out of the main [README](../README.md).
 - [Two modes: normal and interactive](#two-modes-normal-and-interactive)
 - [Jobs of several steps](#jobs-of-several-steps)
 - [Limitations](#limitations)
+- [Ports](#ports)
+- [Licences of parts](#licences-of-parts)
 
 ## All Voice/Text Commands
 
@@ -455,6 +457,26 @@ fresh screenshot (Freefall's design) and is told after every action whether the 
 Per-app notes: "in outlook, always sign emails as Best, Dhanush" is followed in Outlook only ("my outlook notes",
 "forget my outlook notes").
 
+**Done checks** (`core/ui/proof.py`). Before Flexie says a screen task is done, it compares its own record of the run with
+the controls on screen: a switch that is back where it was, text the app cleared, a wrong choice in a list, a page that
+did not load, a file still marked as not saved, a dialog still waiting, a press that changed nothing. It looks once more,
+and if the problem is still there it says "But I couldn't confirm it: ...". The checks read facts, not words, so they work
+in any language.
+
+**Faster steps** (`core/agent/live.py`). When the AI plans several steps, each one runs as soon as it is written. This needs
+Groq, OpenAI, DeepSeek or Mistral as the first provider, and no screenshot. `FLEXIE_UI_STREAM=off` turns it off.
+
+**Status bar and marks** (`core/ui/overlay.py`). The bar shows the current step and a Stop button. Bar and marks are left out
+of screenshots and clicks pass through them. Guide mode can use a frame, circle, arrow or underline with a label and a
+step number. `FLEXIE_UI_BAR=off` hides the bar.
+
+**Screen pictures** (`core/ui/consent.py`). Flexie asks before the first one is sent. "stop sharing my screen" and "allow
+sharing my screen" change it.
+
+**Practice test.** `python -m evals.ui_practice` runs 20 screen tasks with the real AI on test pages in a hidden browser. It
+uses your API keys. With `--screen` it uses a real Chrome window and your mouse. Every page keeps its own record, so a task
+passes only when it was really done.
+
 Settings: `FLEXIE_UI_SCREEN=off` (no screenshots, control lists only), `FLEXIE_UI_PRIVATE=1` /
 `FLEXIE_UI_BACKGROUND=1` (start in that mode), `FLEXIE_UI_EXCLUDE=...`, `FLEXIE_UI_OVERLAY=off`.
 
@@ -520,3 +542,19 @@ Long jobs can still fail or be misunderstood. Closing the real Windows 11 Notepa
 - REST API (`api_server.py`) requires `fastapi` and `uvicorn`, which are listed under "REST API" in `requirements.txt`.
 - Dev jobs workspace (`workspace/`) can grow large; no automatic cleanup.
 - Captcha detection pauses browser automation — manual intervention required.
+
+## Ports
+
+All of them listen on this PC only.
+
+| Port | Used for |
+|---|---|
+| 8765 | Dashboard WebSocket |
+| 8766 | Dashboard page |
+| 8768 | REST API |
+| 9886, 9887 | Messages between Flexie and its own window (UDP) |
+
+## Licences of parts
+
+Flexie is MIT. The desktop window uses PyQt6 (GPL v3 or commercial). PDF reading uses `pypdf` (BSD-3-Clause); the earlier
+AGPL `pymupdf` package is no longer used.

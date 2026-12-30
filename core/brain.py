@@ -104,6 +104,14 @@ def _safe(err) -> str:
 _FB_LOCK = threading.Lock()
 
 
+def _brief_thinking(label: str, model: str, max_tokens: int | None) -> dict:
+    """gpt-oss models think inside max_tokens: with a short limit nothing was left for the answer (seen live: an empty
+    reply, "Failed to validate JSON"). Short replies ask for brief thinking and get a little more room."""
+    if label != "groq" or "gpt-oss" not in (model or "") or not max_tokens or max_tokens > 1000:
+        return {}
+    return {"extra_body": {"reasoning_effort": "low"}, "max_tokens": max_tokens + 300}
+
+
 class Brain:
     _cache_lock = threading.Lock()   # the cache is touched from several threads
     _gemini_lock = threading.Lock()
@@ -476,6 +484,7 @@ class Brain:
                 kwargs["max_tokens"] = max_tokens
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
+            kwargs.update(_brief_thinking(label, model, max_tokens))
             with track_llm(label, model, messages=kwargs["messages"]) as call:
                 try:
                     resp = client.chat.completions.create(**kwargs)
@@ -989,6 +998,7 @@ class Brain:
         kwargs = dict(model=model, messages=messages, stream=True, timeout=self._request_timeout())
         if max_tokens is not None:
             kwargs["max_tokens"] = max_tokens
+        kwargs.update(_brief_thinking(label, model, max_tokens))
         streamed: list[str] = []
         usage = None
         with track_llm(label, model, messages=messages) as call:
@@ -1019,12 +1029,16 @@ class Brain:
             else:
                 call.done("".join(streamed), usage)
 
-    def ask_stream(self, prompt: str, system_override: str | None = None, use_rag: bool = False, max_tokens: int | None = None, history=None):
+    def ask_stream(self, prompt: str, system_override: str | None = None, use_rag: bool = False, max_tokens: int | None = None, history=None,
+                   live_only: bool = False):
         """Streaming version - yields text chunks as they arrive.
 
         Local-first like ask(). Once the first chunk has been yielded the stream NEVER falls back to a
         different provider (that would repeat the answer): it finishes or stops cleanly. If nothing was
         yielded the non-streaming ask() chain runs.
+
+        ``live_only``: only a cloud model that streams and is the one ask() would try first; yields nothing
+        otherwise, so the caller makes its normal call (used for on-screen steps, core/agent/live.py).
         """
         self._wait_providers()
         sys_p = system_override or self.system_prompt
@@ -1040,7 +1054,7 @@ class Brain:
         def _local():
             return self._ollama_chat_stream(local_model, messages)
 
-        if self._local_first_enabled(active) and self._ollama_available():
+        if not live_only and self._local_first_enabled(active) and self._ollama_available():
             sources.append(("ollama", _local))
             local_listed = True
         if is_online():
@@ -1054,7 +1068,11 @@ class Brain:
                 if client and active in ("auto", name) and self._circuit_allows(name) and fb.cooling(name, model) <= 0:
                     stream_models[name] = model
                     sources.append((name, lambda n=name, c=client, m=model: self._stream_chat(n, c, m, cloud_messages, max_tokens)))
-        if not local_listed and active in ("auto", "ollama") and self._ollama_available():
+        if live_only:
+            usable = [p for p in key_router.order(active) if p in self._cloud_providers()
+                      and (active in ("auto", p)) and self._circuit_allows(p)]
+            sources = [s for s in sources[:1] if usable and s[0] == usable[0]]
+        elif not local_listed and active in ("auto", "ollama") and self._ollama_available():
             sources.append(("ollama", _local))
             local_listed = True
 
@@ -1084,6 +1102,8 @@ class Brain:
                     self._report(name, True)
                     fb.succeeded(name, stream_models.get(name, ""))
                 return
+        if live_only:
+            return
         # Nothing streamed: run the non-streaming chain (skip local if it was already tried).
         reply = self.ask(prompt, system_override=system_override, use_rag=use_rag, max_tokens=max_tokens,
                          history=history, skip_local=local_listed)

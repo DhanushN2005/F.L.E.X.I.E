@@ -65,6 +65,31 @@ register("interactive_mode", handle,
          effect="write", online=False, example="start interactive mode")
 
 
+_SHARE = re.compile(r"^\s*(?:please\s+)?(?P<verb>stop|don'?t|do\s+not|never|allow|start)\s+(?:shar(?:e|ing)|send(?:ing)?)\s+"
+                    r"(?:pictures?\s+of\s+|screenshots?\s+of\s+)?my\s+screen\s*\W*$", re.I)
+
+
+def handle_share(orch, command: str) -> bool:
+    from core.ui import consent
+    m = _SHARE.match(command or "")
+    if m and m.group("verb").lower() in ("allow", "start"):
+        consent.give("Gemini")
+        if getattr(orch, "ui_mode", None):
+            orch.ui_mode["no_share"] = False
+        orch.speak("Okay. In interactive mode I may send a picture of the screen to Gemini when I need to see it.")
+        return True
+    consent.withdraw()
+    if getattr(orch, "ui_mode", None):
+        orch.ui_mode["no_share"] = True
+    orch.speak("Okay. Interactive mode sends no pictures of your screen until you allow it again.")
+    return True
+
+
+register("screen_consent", handle_share, patterns=[(_SHARE.pattern, 0.97)],
+         summary="allow or stop interactive mode sending pictures of the screen to the online vision AI",
+         effect="write", online=False, example="stop sharing my screen")
+
+
 register("app_note", handle_notes,
          patterns=[(_NOTE_ADD.pattern, 0.96), (_NOTE_LIST.pattern, 0.96), (_NOTE_CLEAR.pattern, 0.96)],
          summary="notes for one app that interactive mode follows only in that app ('in outlook, always sign emails as "

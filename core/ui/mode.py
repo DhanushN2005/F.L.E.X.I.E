@@ -666,7 +666,7 @@ UI_SYSTEM = (
     'You are Flexie, working ON SCREEN in the window in front, with the ui_ tools, the way the user would by hand. '
     'Reply with ONE JSON object, nothing else: {"tool": name, "args": {...}} | {"tools": [up to 4 ui_ calls], '
     '"done": "<what you did>"} | {"final": "short spoken answer"} | {"ask": "one short question"}.\n'
-    "Rules: ui_look first; act on controls by #number (ui_press / ui_type / ui_focus / ui_select); numbers change "
+    "Rules: the request is about the window in front unless it names another app: never ask which app. ui_look first; act on controls by #number (ui_press / ui_type / ui_focus / ui_select); numbers change "
     "after each change, so look again; never guess a number. ui_keys only for keys (enter, ctrl+f). Open a site: "
     "ui_go. Other app: ui_switch (run_command only to start an app that is not open). A control you can see in the "
     "screenshot but not in the list: ui_click x,y; no screenshot: ui_point. Send several known steps together; a "
@@ -748,7 +748,87 @@ def frame_for_agent(orch) -> str:
     if screen_mode() == "auto" and not st.get("need_eyes"):
         return ""                                      # the control list is enough: save the tokens
     f = st.get("frame")
-    return f.path if f is not None and f.path else ""
+    if f is None or not f.path or not may_share(orch):
+        return ""
+    return f.path
+
+
+def may_share(orch) -> bool:
+    """The user agreed that pictures of the screen go to the vision AI (asked once, core/ui/consent.py)."""
+    from core.ui import consent
+    st = _state(orch)
+    return st is not None and consent.allowed(orch, st)
+
+
+# ------------------------------------------------------------------------------------------------ is it done?
+def new_task(orch) -> None:
+    """A new request starts: forget what the last one did (core/ui/proof.py compares only this run's actions)."""
+    st = _state(orch)
+    if st is not None:
+        st["did"], st["modal_before"], st["task"] = [], None, True
+
+
+def _did(orch, kind: str, el=None, text: str = "", result: str = "") -> None:
+    st = _state(orch)
+    if st is None:
+        return
+    from core.ui import proof, risk
+    st["table"] = _plain_table(st.get("snap"))         # what the window looked like before this action
+    proof.note(st.setdefault("did", []), kind, el, text, bool(el is not None and risk.risky(el.name)), result)
+
+
+def _plain_table(snap) -> str:
+    """The control list without the focus mark (a press moves the focus even when it does nothing)."""
+    if snap is None:
+        return ""
+    return snap.text().replace(" [focused]", "") + "\n" + getattr(snap, "page_text", "")
+
+
+def _table_changed(orch) -> bool:
+    """A tick box or a short text is too small for the picture comparison, but the control list shows it."""
+    st = _state(orch) or {}
+    before = st.get("table")
+    if not before:
+        return False
+    try:
+        return _plain_table(_snap(orch, fresh=True)) != before
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def doubts(orch, final: str) -> list:
+    """What on screen speaks against saying ``final`` (proof.Finding list; [] when nothing does). Never raises."""
+    st = _state(orch)
+    if not st or not st.get("did"):
+        return []
+    from core.ui import proof
+    if proof.admits(final) or _guide(orch) or flag(orch, "dry_run") or _excluded_front():
+        return []
+    try:
+        return proof.findings(st["did"], _snap(orch, fresh=True), bool(st.get("modal_before")))
+    except Exception as e:  # noqa: BLE001 - an unreadable screen is no evidence
+        logger.debug("done check skipped: %s", e)
+        return []
+
+
+def did_text(orch) -> str:
+    from core.ui import proof
+    return proof.told((_state(orch) or {}).get("did") or [])
+
+
+def show_status(orch, text: str) -> None:
+    """One line in the status bar while a task runs on screen ('' = the task is over). An instant command or a
+    routine step outside a task shows nothing."""
+    try:
+        from core.ui import overlay
+        st = _state(orch) or {}
+        if not text:
+            st["task"] = False
+            overlay.status("")
+        elif st.get("task"):
+            overlay.status(text, stop=bool(st.get("watcher")))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def vision_failed(orch) -> None:
@@ -771,6 +851,7 @@ def _verify(orch, text: str) -> str:
     except Exception:  # noqa: BLE001
         return text
     changed = screen.changed(before, after)
+    last = (st.get("did") or [None])[-1]
     title = _front_title()
     if title and st.get("title") and title != st.get("title"):
         changed = True                                 # a new page / document title is a change even if few pixels moved
@@ -778,6 +859,10 @@ def _verify(orch, text: str) -> str:
     if before is not None:
         before.discard()
     st["frame"] = after
+    if last is not None:
+        if changed is False and "(checked: " not in text and _table_changed(orch):
+            changed = True
+        last["changed"] = changed
     if changed is None:
         return text
     if "(checked: " in text:                           # the field was read back: better proof than pixels
@@ -937,6 +1022,11 @@ def _act(orch, el_id: int, action: str, text: str = "") -> ToolResult:
             from core.ui import overlay
             overlay.show(el.rect, "act")                # the user sees what is about to be used; gone before acting
         _remember_texts(orch, snap)
+        st = _state(orch)
+        if st is not None and st.get("modal_before") is None:
+            st["modal_before"] = snap.modal
+        show_status(orch, {"press": "Pressing", "type": "Typing in", "focus": "Going to", "select": "Choosing in"}.get(
+            action, action) + f" {el.name or el.role}")
         t0 = time.perf_counter()
         pointer = not flag(orch, "background")
         if is_web:
@@ -946,7 +1036,9 @@ def _act(orch, el_id: int, action: str, text: str = "") -> ToolResult:
         else:
             done = uia.act(snap, el_id, action, text, pointer=pointer, newline="shift+enter" if chat else "enter")
         _timing(orch, action, t0)
-        st = _state(orch)
+        _did(orch, action, el, text, done)
+        if el.name:                                     # numbers change after every action: the name says what was done
+            done = done.replace(f"#{el_id}", f"#{el_id} {el.role} '{el.name}'", 1)
         if st is not None:
             st["snap"] = None                       # the window changed: read it again next time
         return ToolResult(True, _verify(orch, done))
@@ -1183,7 +1275,9 @@ def _keys(orch, args, window_key: bool = False) -> ToolResult:
         _remember_texts(orch, _state(orch).get("snap") if _state(orch) else None)
     except Exception:  # noqa: BLE001
         pass
+    show_status(orch, f"Pressing {combo}")
     pyautogui.hotkey(*combo.replace("escape", "esc").split("+"))
+    _did(orch, "keys", text=combo)
     if _state(orch) is not None:
         _state(orch)["snap"] = None
     return ToolResult(True, _verify(orch, f"pressed {combo}"))
@@ -1237,6 +1331,8 @@ def _go(orch, args) -> ToolResult:
     except uia.Interrupted as e:
         return ToolResult(False, f"{e}. Nothing was opened.", stop=True)
     pyautogui.press("enter")
+    _did(orch, "go", text=url)
+    show_status(orch, f"Opening {url}")
     time.sleep(1.5)                                    # let the page start loading before the change check
     if _state(orch) is not None:
         _state(orch)["snap"] = None
@@ -1294,6 +1390,9 @@ def _point(orch, args) -> ToolResult:
     brain = getattr(orch, "brain", None)
     if brain is None:
         return ToolResult(False, "no AI model is available to look at the screen", no_effect=True)
+    if not may_share(orch):
+        return ToolResult(False, "the user has not allowed pictures of the screen, so I can only use controls from "
+                          "ui_look", no_effect=True)
     from core.ui import point, risk
     try:
         x, y, label = point.locate(brain, what)
@@ -1310,6 +1409,8 @@ def _point(orch, args) -> ToolResult:
     t0 = time.perf_counter()
     done = point.use(x, y, action, text)
     _timing(orch, "point", t0)
+    if action != "hover":
+        _did(orch, "click")
     if _state(orch) is not None:
         _state(orch)["snap"] = None
     return ToolResult(True, _verify(orch, f"{done} on '{label or what}'"))
@@ -1445,18 +1546,24 @@ def _wait(orch, args) -> ToolResult:
 
 
 def _show(orch, args) -> ToolResult:
-    """Guide mode (and any time): move the pointer onto control #id so the user sees it; nothing is clicked."""
+    """Guide mode (and any time): mark control #id so the user sees it; nothing is clicked. Optional shape, a short
+    label and a step number, so several marks can explain a whole sequence."""
     if not active(orch):
         return _off()
+    shape = str(args.get("shape") or "frame").strip().lower()
+    from core.ui import overlay
+    if shape not in overlay.SHAPES:
+        return ToolResult(False, f"shape must be one of {', '.join(overlay.SHAPES)}", no_effect=True)
+    label = str(args.get("label") or "").strip()
+    step = max(0, min(int(args.get("step") or 0), 99))
     try:
         snap = _snap(orch)
         el = snap.get(int(args["id"]))
         if el is None or getattr(snap, "web", False) or not any(el.rect):
             return ToolResult(False, "I can only point at desktop controls; describe it with ui_point (action hover)",
                               no_effect=True)
-        from core.ui import overlay
-        overlay.show(el.rect, "guide", 3.0, wait=False)
-        if not flag(orch, "background"):
+        overlay.show(el.rect, "guide", 8.0 if label or step else 3.0, wait=False, shape=shape, label=label, step=step)
+        if step <= 1 and not flag(orch, "background"):
             import pyautogui
             pyautogui.moveTo(*el.center, duration=0.4)
     except Exception as e:  # noqa: BLE001
@@ -1530,6 +1637,7 @@ def _click(orch, args) -> ToolResult:
         pyautogui.doubleClick()
     else:
         pyautogui.click(button=button)
+    _did(orch, "click", under)
     st["snap"] = None
     target = f" on {under.role} '{under.name}'" if under else ""
     return ToolResult(True, _verify(orch, f"clicked ({fx:.0f},{fy:.0f}){target}"))
@@ -1583,8 +1691,10 @@ def tools() -> list[Tool]:
         Tool("ui_wait", "Interactive mode: wait up to 15 s until a control whose name contains text appears "
              "(a page loading, a dialog opening).", {"text": {"type": S, "required": True}, "seconds": {"type": I}},
              _wait, "read"),
-        Tool("ui_show", "Guide mode: move the pointer onto control #id so the user sees it (no click).",
-             {"id": {"type": I, "required": True}}, _show, "read"),
+        Tool("ui_show", "Guide mode: mark control #id on screen so the user sees it (no click). shape: frame | circle | "
+             "arrow | underline; label: a few words next to it; step: 1, 2, 3... when you mark several in order.",
+             {"id": {"type": I, "required": True}, "shape": {"type": S}, "label": {"type": S}, "step": {"type": I}},
+             _show, "read"),
         Tool("ui_click", "Interactive mode: click at x,y of the attached screenshot (pixels of the image ui_look "
              "described). Only for something that is not in the control list. button: left | right | double.",
              {"x": {"type": I, "required": True}, "y": {"type": I, "required": True}, "button": {"type": S}},
@@ -1621,7 +1731,7 @@ PROMPT_RULES = (
     "changed; if nothing changed, look again instead of assuming it worked; "
     "never guess a number. To use another app, ui_switch to it first. Dropdowns: ui_select. To answer 'what does it "
     "say', ui_read. If the page is still loading, ui_wait for the text you expect. In GUIDE MODE you never act: "
-    "ui_show / ui_point with action hover, then tell the user exactly what to click or type. Google accounts: account N of the user is /u/<N-1>/ in the address, e.g. "
+    "ui_show (give each mark a short label, and a step number when there are several) / ui_point with action hover, then tell the user exactly what to click or type. Google accounts: account N of the user is /u/<N-1>/ in the address, e.g. "
     "https://mail.google.com/mail/u/1/ is the second account. Do one request at a time and finish with a short "
     "{\"final\"} saying what you did."
 )

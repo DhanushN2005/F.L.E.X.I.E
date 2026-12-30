@@ -1,5 +1,6 @@
 """Batch 4 audit fixes: installer mapping, requirements caps, docs drift."""
 import pathlib
+import re
 from unittest.mock import patch
 
 import utils.installer as inst
@@ -78,19 +79,22 @@ def test_major_upgrade_notes_present():
 
 
 # --- 14. docs drift ---
-def test_readme_counts_models_ports():
-    text = pathlib.Path("README.md").read_text(encoding="utf-8")
-    assert "tests across" in text and "test files" in text
-    assert "385" not in text
+def test_reference_models_ports():
+    """The README is short; settings, models and ports live in docs/REFERENCE.md, which it links to."""
+    assert "docs/REFERENCE.md" in pathlib.Path("README.md").read_text(encoding="utf-8")
+    text = pathlib.Path("docs/REFERENCE.md").read_text(encoding="utf-8")
     assert "1.5-flash" not in text
     assert "gemini-flash-latest" in text          # current Gemini default (2.0-flash is retired)
     assert "openai/gpt-oss-20b" in text
     assert "8765" in text and "9886" in text and "9887" in text
 
 
-def test_readme_license_and_agpl_note():
+def test_readme_licence_and_links():
     text = pathlib.Path("README.md").read_text(encoding="utf-8")
-    assert "## License" in text and "AGPL" in text
+    assert "(LICENSE)" in text and "PyQt6" in text and "freefall" in text and "openskydive" in text
+    for target in re.findall(r"\]\((?!https?:|#)([^)#]+)", text):
+        assert pathlib.Path(target).exists(), target
+    assert "AGPL" in pathlib.Path("docs/REFERENCE.md").read_text(encoding="utf-8")
 
 
 def test_features_ports_and_providers():

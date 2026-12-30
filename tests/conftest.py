@@ -83,6 +83,16 @@ def _no_real_speech(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_marks_on_the_real_screen(tmp_path_factory, monkeypatch):
+    """Overlay marks and the status bar stay off, and the screen-sharing consent is a temporary, given one."""
+    monkeypatch.setenv("FLEXIE_UI_OVERLAY", "off")
+    from core.ui import consent
+    path = tmp_path_factory.mktemp("consent") / "consent.json"
+    path.write_text('{"Gemini": "test"}', encoding="utf-8")
+    monkeypatch.setattr(consent, "_path", lambda: str(path))
+
+
+@pytest.fixture(autouse=True)
 def _keyword_index_in_tmp(tmp_path_factory, monkeypatch):
     """Hybrid search keeps a keyword index next to the memory; tests must never write the real one."""
     monkeypatch.setenv("FLEXIE_KEYWORD_INDEX_DB", str(tmp_path_factory.mktemp("kw") / "kw.db"))

@@ -1,8 +1,8 @@
 """Your own mouse and keyboard win: touching them pauses interactive mode, Esc twice stops it.
 
 Listen-only Windows low-level hooks (WH_KEYBOARD_LL / WH_MOUSE_LL), installed only while interactive mode is on.
-They never block or change an event (CallNextHookEx is always called) and the callbacks only store a timestamp, so
-they cannot slow your typing. Input Flexie itself sends (pyautogui / SendInput) carries Windows' "injected" flag
+They never block or change an event, with one exception: your click on the status bar's Stop button (overlay.py), which
+must not also land in the app under it. The callbacks only store a timestamp, so they cannot slow your typing. Input Flexie itself sends (pyautogui / SendInput) carries Windows' "injected" flag
 and is ignored, so Flexie's own clicks do not pause it.
 
 Hook declarations follow Freefall's act/interrupt_win.py (https://github.com/walidboulanouar/freefall, MIT licence,
@@ -22,6 +22,7 @@ logger = logging.getLogger("Flexie.UI")
 
 WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT = 13, 14, 0x0012
 WM_KEYDOWN, WM_SYSKEYDOWN = 0x0100, 0x0104
+WM_LBUTTONUP = 0x0202
 WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL = 0x0201, 0x0204, 0x0207, 0x020A
 LLKHF_INJECTED, LLMHF_INJECTED = 0x10, 0x01
 VK_ESCAPE = 0x1B
@@ -48,6 +49,7 @@ class Watcher:
         self.on_stop = on_stop
         self.last_user_input = 0.0
         self._last_esc = 0.0
+        self._stop_held = False
         self._thread: threading.Thread | None = None
         self._tid: int | None = None
         self._ready = threading.Event()
@@ -69,6 +71,21 @@ class Watcher:
     def mouse(self, injected: bool) -> None:
         if not injected:
             self.last_user_input = time.monotonic()
+
+    def stop_click(self, down: bool, x: int, y: int, injected: bool) -> bool:
+        """The user's own left click on the Stop button: stop the task and keep the click (and its release) from the
+        app below. Flexie's own clicks are injected and pass through."""
+        if injected:
+            return False
+        if not down:
+            held, self._stop_held = self._stop_held, False
+            return held
+        from core.ui import overlay
+        if not self.on_stop or not overlay.on_stop_button(x, y):
+            return False
+        self._stop_held = True
+        threading.Thread(target=self.on_stop, daemon=True, name="ui-stop-button").start()
+        return True
 
     def busy(self) -> bool:
         return time.monotonic() - self.last_user_input < PAUSE_SECONDS
@@ -120,9 +137,15 @@ class Watcher:
             return user32.CallNextHookEx(None, n, wparam, lparam)
 
         def ms(n, wparam, lparam):
-            if n >= 0 and wparam in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
+            if n >= 0 and wparam in (WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEWHEEL):
                 try:
-                    self.mouse(bool(MSLLHOOKSTRUCT.from_address(lparam).flags & LLMHF_INJECTED))
+                    info = MSLLHOOKSTRUCT.from_address(lparam)
+                    injected = bool(info.flags & LLMHF_INJECTED)
+                    if wparam in (WM_LBUTTONDOWN, WM_LBUTTONUP) and self.stop_click(
+                            wparam == WM_LBUTTONDOWN, info.pt.x, info.pt.y, injected):
+                        return 1
+                    if wparam != WM_LBUTTONUP:
+                        self.mouse(injected)
                 except Exception:  # noqa: BLE001
                     pass
             return user32.CallNextHookEx(None, n, wparam, lparam)

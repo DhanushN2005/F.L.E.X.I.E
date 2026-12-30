@@ -29,7 +29,9 @@ COLLECT_JS = r"""
     if (lb) { const t = lb.split(/\s+/).map(i => (document.getElementById(i) || {}).innerText || '').join(' ').trim(); if (t) return t; }
     const l = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || el.placeholder;
     if (l) return l;
-    if (el.id) { const f = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (f && f.innerText) return f.innerText; }
+    const f = el.labels && el.labels[0];                     // <label for=...> or a label around the field
+    if (f) { const t = [...f.childNodes].filter(n => !n.contains(el)).map(n => n.textContent).join(' ').trim(); if (t) return t; }
+    if (['checkbox', 'radio'].includes(el.type)) return '';   // its value ("on") is a code, not a name
     return (el.innerText || el.value || '').toString();
   };
   const roleOf = (el) => {
@@ -55,11 +57,13 @@ COLLECT_JS = r"""
     el.setAttribute('data-flexie-id', String(id));
     const pw = (el.type || '').toLowerCase() === 'password';
     out.push({id, role, name: nameOf(el).replace(/\s+/g, ' ').trim().slice(0, 80),
-              value: pw ? '' : ((el.value || '') + '').slice(0, 60), password: pw,
+              value: pw || ['checkbox', 'radio', 'button', 'submit'].includes((el.type || '').toLowerCase()) ? '' :
+                     ((el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].text : el.value || '') + '').slice(0, 60),
+              password: pw,
               enabled: !(el.disabled || el.getAttribute('aria-disabled') === 'true'),
               checked: el.checked === true || el.getAttribute('aria-checked') === 'true'});
   }
-  return {title: document.title, url: location.href, dialog: dialog ? (dialog.innerText || '').replace(/\s+/g,' ').slice(0, 300) : '', items: out};
+  return {title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 20000), dialog: dialog ? (dialog.innerText || '').replace(/\s+/g,' ').slice(0, 300) : '', items: out};
 }
 """
 
@@ -112,12 +116,14 @@ def snapshot(orch) -> Snapshot:
     els = []
     for it in data.get("items", []):
         e = Element(int(it["id"]), ROLE_MAP.get(it["role"], "button"), it.get("name", ""), it.get("value", ""),
-                    bool(it.get("enabled", True)), password=bool(it.get("password")))
+                    bool(it.get("enabled", True)), password=bool(it.get("password")),
+                    state="checked" if it.get("checked") else "")
         e.com = ("web", it["role"], it.get("name", ""))
         els.append(e)
     snap = Snapshot(data.get("title", "")[:80], "flexie-browser", 0, els, modal=bool(data.get("dialog")),
                     read_ms=round((time.perf_counter() - t0) * 1000, 1))
     snap.web = True                              # type: ignore[attr-defined]
+    snap.page_text = data.get("text", "")        # type: ignore[attr-defined]  # only compared, never sent to the AI
     snap.url = data.get("url", "")               # type: ignore[attr-defined]
     snap.dialog = data.get("dialog", "")         # type: ignore[attr-defined]
     return snap
@@ -138,7 +144,8 @@ def act(orch, snap: Snapshot, el_id: int, action: str, text: str = "") -> str:
         loc = br.page.locator(f'[data-flexie-id="{el_id}"]').first
         if loc.count() == 0:
             raise Stale(f"#{el_id} is gone")
-        info = loc.evaluate("e => ((e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('alt') "
+        info = "" if el.role in ("checkbox", "radio", "combobox", "edit") else \
+            loc.evaluate("e => ((e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('alt') "
                             "|| e.placeholder || e.innerText || e.value || '') + '').replace(/\\s+/g,' ').trim().slice(0,80)")
         if el.name and info and info != el.name and not (el.name in info or info in el.name):
             raise Stale(f"#{el_id} changed since the table was read")
