@@ -71,6 +71,9 @@ def scrubbed_env(extra: dict[str, str] | None = None, base: dict[str, str] | Non
 
 
 # ----------------------------------------------------------------- kill helpers
+TASKKILL_TIMEOUT = 3.0              # then psutil kills the same tree without WMI
+
+
 def kill_process_tree(pid: int) -> bool:
     """Terminate a process and all of its spawned children cleanly without crashing."""
     if not isinstance(pid, int) or pid <= 0:
@@ -82,7 +85,7 @@ def kill_process_tree(pid: int) -> bool:
                 ["taskkill", "/T", "/F", "/PID", str(pid)],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=TASKKILL_TIMEOUT,      # taskkill /T asks WMI for the tree and hangs when WMI is stuck
                 shell=False,
                 env=scrubbed_env(),
             )

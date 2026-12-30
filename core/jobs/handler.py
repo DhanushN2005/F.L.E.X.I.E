@@ -178,7 +178,13 @@ def handle_job_intent(orch: Any, intent: str, command: str) -> bool:
         if len(meaningful) < 2:
             orch.speak("What kind of project should I build for you?")
             if hasattr(orch, "voice") and orch.voice:
-                extra = orch.voice.listen(timeout=max(5, getattr(Config, "JOB_VOICE_CLARIFY_TIMEOUT", 20) // 2))
+                from core import answer_box
+                extra = answer_box.listen_or_type(
+                    orch.voice, timeout=max(5, getattr(Config, "JOB_VOICE_CLARIFY_TIMEOUT", 20) // 2),
+                    accept=answer_box.is_free_text)
+                if re.fullmatch(r"\s*(?:cancel|stop|nothing|none|no|never\s*mind)\s*[.!?]*", extra or "", re.I):
+                    orch.speak("Okay, I won't build anything.")
+                    return True
                 if extra and len(extra.strip()) > 2:
                     desc = f"{desc} {extra}".strip() if desc else extra
 

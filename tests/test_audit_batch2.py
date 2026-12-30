@@ -45,7 +45,7 @@ def test_udp_rejects_tampered_payload(monkeypatch):
 
 def test_orchestrator_network_loop_enforces_auth():
     import pathlib
-    src = pathlib.Path("core/orchestrator.py").read_text(encoding="utf-8")
+    src = "".join(pathlib.Path(f"core/{n}.py").read_text(encoding="utf-8") for n in ("orchestrator", "orchestrator_ui"))
     assert "unpack" in src and "rejected message without valid token" in src
 
 

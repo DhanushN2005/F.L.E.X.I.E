@@ -22,6 +22,11 @@ _LIST_APPROVALS = re.compile(r"^(?:what\s+(?:have\s+i|did\s+i)\s+(?:always\s+)?(
                              r"(?:my\s+)?(?:remembered\s+|saved\s+)?approvals?)\b")
 
 
+# "search for cats" while YouTube is open means YouTube. Naming any other place ("in edge", "on google", "my files") does not.
+_BARE_SEARCH = re.compile(r"^\s*(?:please\s+)?search(?!.*\b(?:in|on|using|with|from|google|web|internet|bing|files?|folders?|notes?|"
+                          r"mails?|e-?mails?|inbox|code|history|pdfs?|documents?|downloads|desktop)\b)", re.I)
+
+
 class FlexieController:
     """The Agentic Exoskeleton. Wraps the Orchestrator with Production layers."""
     def __init__(self, orchestrator, original_handle):
@@ -76,9 +81,14 @@ class FlexieController:
 
     def _load_macros(self):
         try:
-            if os.path.exists("macros.json"):
-                with open("macros.json", encoding="utf-8") as f:
-                    return json.load(f)
+            from utils.paths import data_file
+            path = data_file("macros.json")            # Flexie's data folder, whatever folder it was started from
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    return {str(k).strip().lower(): v for k, v in loaded.items() if isinstance(v, list)}
+                logging.warning("macros.json must hold an object of name: [steps]; ignored it")
         except Exception as _e:
             logging.debug("[core/controller.py:52] Swallowed exception: %s: %s", type(_e).__name__, _e)
             pass
@@ -93,8 +103,8 @@ class FlexieController:
             if self._expire_pending():
                 try:
                     self.orch.speak("That confirmation timed out, so I did not run it.")
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as _e:  # noqa: BLE001
+                    logging.debug("[controller] _conversation_watchdog: skipped: %s: %s", type(_e).__name__, _e)
             busy = bool(getattr(self.orch, "is_processing", False)) or bool(self.pending_confirmation)
             if self.orch.active and not busy and (time.time() - max(self.last_command_time,
                                                                     getattr(self.orch, "last_command_time", 0.0)) > 30):
@@ -135,7 +145,7 @@ class FlexieController:
             self.workspace_state["current_app"] = "Browser"
 
         # Smart Follow-up Preprocessor
-        if "search" in cmd_lower and "youtube" not in cmd_lower and self.workspace_state["current_app"] == "YouTube":
+        if self.workspace_state["current_app"] == "YouTube" and "youtube" not in cmd_lower and _BARE_SEARCH.match(cmd_lower):
             return command + " on YouTube"
         if "explain this file" in cmd_lower and self.workspace_state["current_project"]:
             return command + f" in {self.workspace_state['current_project']}"
@@ -216,6 +226,16 @@ class FlexieController:
                 return reply
             # "tell me the status" / "is it done?" / "fix that problem" while a coding agent is working or just finished
             reply = handle_contextual_query(self.orch, command)
+            if reply is not None:
+                return reply
+
+            # IP whitelisting stopped or asked which note: "db", "i cleared the chat", "this ip 1.2.3.4" continue it
+            try:
+                from core.features.ip_whitelist import handle_contextual as _ipwl_followup
+                reply = _ipwl_followup(self.orch, command)
+            except Exception as _e:  # noqa: BLE001
+                self.logger.debug("whitelisting follow-up check failed: %s", _e)
+                reply = None
             if reply is not None:
                 return reply
 
@@ -406,8 +426,8 @@ class FlexieController:
                 from core.handlers.system import power_action
                 if power_action(command) == "cancel":
                     requires_approval = False
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001
+                logging.debug("[controller] _execute: skipped: %s: %s", type(_e).__name__, _e)
         if requires_approval and not forced and self._only_drafts_mail(command):
             requires_approval = False                 # the draft step asks "send it?" with the full text read back
         # Remembered approvals (core/approval_store.py): "never allow this" always wins; "always allow this" only skips
@@ -418,6 +438,13 @@ class FlexieController:
                             "Say 'forget my approvals' if you want me to ask again.")
             self.telemetry.end_trace(trace, status="blocked", error="Remembered denial")
             return "blocked"
+        if requires_approval and not forced and getattr(self, "_cmd_source", "user") == "user" and not kwargs.get("is_subcommand"):
+            # "delete" somewhere in a job of several parts: the task engine plans it and asks about exactly the risky steps.
+            # No plan: nothing was done, and the usual question follows.
+            from core import tasks
+            if tasks.first(self.orch, command):
+                self.telemetry.end_trace(trace, status="success")
+                return "executed"
         if requires_approval and remembered == "always_allow" and not forced:
             return self._run_preapproved(command, perm_level, trace)
         if requires_approval and getattr(self, "_cmd_source", "user") in ("automation", "schedule", "macro", "retired"):
@@ -452,6 +479,17 @@ class FlexieController:
 
         return self._invoke(command, trace)
 
+    def hold(self, command: str) -> None:
+        """A task of several steps (core/tasks) asked its own question; "confirm" now runs ``command``, "cancel" drops it."""
+        self._clear_pending(reject=True)
+        self.pending_confirmation = command
+        self.pending_since = time.monotonic()
+        self._pending_handler_args = ((), {})
+        if self.permission_system:
+            self.pending_request_id = self.permission_system.create_approval_request(command, level=PermissionLevel.USER_CONFIRMATION).get("id")
+        if hasattr(self.orch, "send_to_ui"):
+            self.orch.send_to_ui("APPROVAL_REQUEST", json.dumps({"action": "go on with the task", "id": self.pending_request_id}))
+
     def _handle_confirmation(self, command: str) -> str:
         """Resolves a pending high-impact command against the user's reply.
 
@@ -479,10 +517,12 @@ class FlexieController:
         if self.danger_gate.is_confirmation(command):
             return self._approve_pending()
         elif self.danger_gate.is_cancellation(command):
+            from core.tasks import cancelled
+            was_task = cancelled(str(self.pending_confirmation))
             self._clear_pending(reject=True)
             if hasattr(self.orch, "send_to_ui"):
                 self.orch.send_to_ui("APPROVAL_RESOLVED", "rejected")
-            self.orch.speak("Cancelled. No action was taken.")
+            self.orch.speak("Cancelled. I did not do the rest." if was_task else "Cancelled. No action was taken.")
             return "cancelled"
         else:
             self.orch.speak("Say 'confirm' to proceed, or 'cancel' to abort.")
@@ -547,6 +587,13 @@ class FlexieController:
             self._audit_approved(command, outcome, "remembered")   # actions run by an "always allow" are logged too
             if ps:
                 ps.consume_approval()
+
+    def run_approved(self, command: str) -> str:
+        """One step of a task the user has just said yes to (core/tasks): the same one-shot grant as a spoken "confirm"."""
+        self._handler_args = ((), {"is_subcommand": True, "silent": False, "source": "agent", "depth": 1})
+        if not self.safety.validate(command):
+            return "blocked"
+        return self._run_preapproved(command, None, self.telemetry.start_trace(command))
 
     _DRAFT_INTENTS = frozenset({"mail_send", "mail_compose", "mail_reply", "mail_forward", "mail_draft"})
 

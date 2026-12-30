@@ -68,7 +68,7 @@ class WorkflowParser:
         # and ", then " without leaking the word "then" into a step).
         # Matches: ", and ", ", then ", ", ", " and ", " then "
         if any(x in cmd_clean for x in [" and ", " then ", ","]):
-            parts = re.split(r",\s*(?:and\s+|then\s+)?|\s+(?:and|then)\s+", cmd_clean)
+            parts = re.split(r",\s*(?:and\s+)?(?:then\s+)?|\s+(?:and\s+then|and|then)\s+", cmd_clean)
             # Ensure every part has some substance (not just empty strings)
             parts = [p.strip() for p in parts if len(p.strip()) > 2]
 

@@ -11,7 +11,7 @@ import os
 import re
 from urllib.parse import urlparse
 
-from utils.config import SUPPORTED_PROVIDERS, Config
+from utils.config import SUPPORTED_PROVIDERS, Config, _mask_key
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 _KEY_RE = re.compile(r"^[^\s\x00-\x1f\x7f\"'`$\\]{8,512}$")  # one token: no spaces, quotes or control chars
@@ -58,6 +58,12 @@ BEHAVIOR = (
 _BEHAVIOR_BY_ENV = {b["env"]: b for b in BEHAVIOR}
 
 
+def _more_keys(pid: str) -> list[tuple[int, str]]:
+    """The second, third... key of a provider (core/key_router.py)."""
+    from core import key_router
+    return [(n, k) for n, _s, k in key_router.slots(pid) if n > 1] if pid in key_router.DEFAULT_ORDER else []
+
+
 def snapshot() -> dict:
     """Settings the dashboard may display (masked, never raw keys)."""
     masked = Config.get_all_keys_masked()
@@ -71,7 +77,7 @@ def snapshot() -> dict:
         providers.append({
             "id": pid, "label": meta["label"], "env": meta["env"], "help": meta.get("help", ""),
             "placeholder": meta.get("placeholder", ""), "has_key": bool(info.get("has_key")),
-            "hint": info.get("masked", ""), "model": current, "models": models,
+            "hint": info.get("masked", ""), "more_keys": [{"n": n, "hint": _mask_key(k)} for n, k in _more_keys(pid)], "model": current, "models": models,
         })
     return {
         "active": getattr(Config, "ACTIVE_PROVIDER", "auto") or "auto",
@@ -149,10 +155,29 @@ def apply(payload: dict) -> tuple[int, list[str]]:
             else:
                 updates[meta["env"]] = value.strip()
 
-    remove = payload.get("remove") or []                    # ["groq", ...]: forget that provider's saved key
+    from core import key_router
+    more = payload.get("add_keys") or {}                    # {"groq": key}: one more key beside the saved ones
+    for pid, value in (more.items() if isinstance(more, dict) else ()):
+        pid = str(pid).lower()
+        if pid not in key_router.DEFAULT_ORDER:
+            problems.append(f"unknown provider: {pid[:30]}")
+        elif not isinstance(value, str) or not _KEY_RE.match(value.strip()) or re.search(r"[,;]", value):
+            problems.append(f"{pid}: key has an invalid format")
+        else:
+            new = key_router.adding(pid, value.strip())
+            updates.update(new)
+            if not new:
+                problems.append(f"{pid}: that key is already saved")
+
+    remove = payload.get("remove") or []                    # ["groq", "groq:2"]: forget all keys of a provider, or only one
     if isinstance(remove, list):
         for pid in remove:
-            meta = SUPPORTED_PROVIDERS.get(str(pid).lower())
+            pid, _, number = str(pid).lower().partition(":")
+            meta = SUPPORTED_PROVIDERS.get(pid)
+            if meta is not None and pid in key_router.DEFAULT_ORDER:
+                updates.update(key_router.removing(pid, int(number) if number.isdigit() else 0 if not number else -1))
+                if number:
+                    continue
             if meta is None:
                 problems.append(f"unknown provider: {str(pid)[:30]}")
             elif os.getenv(meta["env"], ""):

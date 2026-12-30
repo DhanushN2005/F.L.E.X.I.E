@@ -199,8 +199,9 @@ def _opened_note(how: str) -> str:
 
 def _where(path: str) -> str:
     folder = os.path.dirname(path)
-    docs = os.path.join(os.path.expanduser("~"), "Documents")
-    if os.path.normcase(os.path.dirname(folder)) == os.path.normcase(docs):
+    from utils.known_folders import folder as known_folder
+    docs = {os.path.normcase(p) for p in (known_folder("documents"), os.path.join(os.path.expanduser("~"), "Documents"))}
+    if os.path.normcase(os.path.dirname(folder)) in docs:
         return f"your Documents, in the {os.path.basename(folder)} folder"
     return os.path.basename(folder) or folder
 
@@ -442,14 +443,53 @@ _NOT_3D = re.compile(
     r"|\b(?:close|minimi[sz]e|maximi[sz]e|snap|switch|focus|move)\s+(?:the\s+|this\s+|that\s+)?(?:\w+\s+)?windows?\b", re.I)
 
 
+_BROWSER_EXE = {"edge": "msedge", "microsoft edge": "msedge", "chrome": "chrome", "google chrome": "chrome",
+                "firefox": "firefox", "brave": "brave"}
+_OPEN_IN = re.compile(r"\b(?:open|show|view|display|launch)\b.{0,50}?\b(?:in|with|on|using)\s+(?:the\s+|my\s+)?"
+                      r"(?P<b>microsoft\s+edge|edge|google\s+chrome|chrome|firefox|brave)\b", re.I)
+_STATUS = re.compile(r"\b(?:status|progress|is\s+(?:it|the\s+[\w ]{1,30}?)\s+(?:done|ready|finished|built)|done\s+yet|"
+                     r"how\s+(?:is|'?s)\b.{0,30}\bbuild)", re.I)
+
+
+def _open_in_browser(path: str, browser: str) -> bool:
+    """Open the model's viewer page in the browser the user named ("open it in edge")."""
+    import subprocess
+    from pathlib import Path
+    html = os.path.splitext(path)[0] + ".html"
+    if not os.path.isfile(html):
+        from core.modeling3d_viewer import viewer_from_obj
+        html = viewer_from_obj(path)
+    exe = _BROWSER_EXE.get(" ".join(browser.lower().split()), "msedge")
+    try:
+        subprocess.Popen(["cmd", "/c", "start", "", exe, Path(html).resolve().as_uri()], shell=False,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return True
+    except OSError as e:
+        logger.info("3d: could not open %s in %s: %s", html, exe, e)
+        return False
+
+
 def handle_contextual(orch, command: str):
     """Called by the controller before routing: right after a model was made or opened, 'make the fins red' edits
-    it. Returns 'executed', or None to let normal routing handle the command."""
+    it, 'open it in edge' opens its viewer there, 'status of the build' says it is done. Returns 'executed', or None
+    to let normal routing handle the command."""
     with _lock:
-        at, obj = _last.get("at", 0.0), _last.get("obj")
+        at, obj, name = _last.get("at", 0.0), _last.get("obj"), _last.get("name", "model")
     if not obj or time.time() - at > EDIT_WINDOW or not os.path.isfile(obj):
         return None
     text = (command or "").strip()
+    m = _OPEN_IN.search(text)
+    if m and re.search(r"\b(?:it|that|this|model|build|built|rocket|3\s*-?\s*d|design|done|once|when|after)\b",
+                       text, re.I):
+        ok = _open_in_browser(obj, m.group("b"))
+        orch.speak(f"Opening your 3D {name} in {m.group('b').title()}." if ok else
+                   f"I couldn't start {m.group('b').title()}; the model is at {obj}.")
+        return "executed"
+    if _STATUS.search(text) and re.search(r"\b(?:3\s*-?\s*d|model|build|it|" + re.escape(str(name).lower()) + r")\b",
+                                          text, re.I):
+        orch.speak(f"Your 3D {name} is built. It's saved at {obj}. Say 'open it in edge' to see it, or tell me what "
+                   "to change.")
+        return "executed"
     if not _EDIT_VERB.match(text) or _NOT_3D.search(text):
         return None
     if re.match(r"^\s*(?:undo|revert|go\s+back)\b", text, re.I):

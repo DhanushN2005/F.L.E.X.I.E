@@ -11,6 +11,7 @@ import time
 import speech_recognition as sr
 
 from interface import offline_speech
+from interface.echo import EchoGuard
 from utils.config import Config
 from utils.helpers import is_online
 
@@ -162,6 +163,7 @@ class VoiceInterface:
     _mic_ready = None
     _kokoro_disabled = False
     _kokoro_fail_count = 0
+    _echo = EchoGuard()      # removes Flexie's own voice from the microphone (FLEXIE_ECHO_CANCEL=1)
     muted = False            # Flexie's voice is off: nothing is spoken (orchestrator.set_voice_muted)
 
     def __init__(self):
@@ -307,6 +309,7 @@ class VoiceInterface:
                 pygame.mixer.init()
             pygame.mixer.music.load(tmp_path)
             pygame.mixer.music.play()
+            self._echo.playing(tmp_path)
 
             self._active_music_channel = True
             while pygame.mixer.music.get_busy():
@@ -455,6 +458,7 @@ class VoiceInterface:
                 pygame.mixer.init()
             pygame.mixer.music.load(tmp_path)
             pygame.mixer.music.play()
+            self._echo.playing(tmp_path)
 
             self._active_music_channel = True
             while pygame.mixer.music.get_busy():
@@ -880,6 +884,9 @@ class VoiceInterface:
                             wait_elapsed = 0.0
                             continue
 
+                    if _barge_listen and sample_width == 2:
+                        raw_chunk = self._echo.clean(raw_chunk, sample_rate)      # take Flexie's own voice out
+
                     audio_buffer.extend(raw_chunk)
 
                     count = len(raw_chunk) // 2
@@ -1281,18 +1288,45 @@ class VoiceInterface:
             logging.error(f"Voice interface listen error: {e}")
             return ""
 
+    CONFIRM_WAIT = 25.0               # seconds to answer "Send it?" by voice or by typing in the panel
+    ECHO_GUARD = 2.5                  # when speech can't be tracked: wait this long before the mic hears answers
+
     def confirm(self, question: str) -> bool:
+        from core import answer_box
+        box = answer_box.open_box()           # a typed (or queued spoken) answer lands here, not in the command queue
+        try:
+            return self._confirm(question, box)
+        finally:
+            answer_box.close_box(box)
+
+    def _confirm(self, question: str, box) -> bool:
+        from core import answer_box
         self.speak(question)
         time.sleep(0.2)
+        # Wait until the question has really been spoken: a microphone opened earlier hears Flexie's own "Send it?"
+        # and takes it as the answer (the old early exit on a "dead" worker did exactly that while SAPI still spoke).
         deadline = time.monotonic() + 20.0
         worker = getattr(self, "speech_thread", None)
+        guard = 0.4
         while not self.speech_queue.empty() or self.is_speaking:
             if time.monotonic() > deadline or (worker is not None and not worker.is_alive()):
-                logging.warning("Voice.confirm: speech worker stalled/died; not waiting any longer")
-                self.is_speaking = False
+                logging.warning("Voice.confirm: speech worker stalled/died; not waiting for it any longer")
+                guard = self.ECHO_GUARD                # the question may still be playing: open the mic a bit later
                 break
             time.sleep(0.1)
-        ans = self.listen(timeout=6)
+        time.sleep(guard)
+        asked = re.findall(r"[a-z']+", question.lower())
+
+        def by_voice():
+            try:
+                heard = self.listen(timeout=self.CONFIRM_WAIT)
+            except Exception:  # noqa: BLE001
+                heard = ""
+            words = re.findall(r"[a-z']+", (heard or "").lower())
+            if heard and not (len(words) > 3 and words == asked[-len(words):]):   # the question itself, echoed
+                answer_box.offer(heard)
+        threading.Thread(target=by_voice, daemon=True, name="confirm-listen").start()
+        ans = answer_box.wait(box, self.CONFIRM_WAIT + 2)
         if not ans:
             return False
         clean = ans.strip().lower()

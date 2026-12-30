@@ -11,11 +11,12 @@ from urllib.request import Request, urlopen
 # on first *use* of Gemini (core.llm_providers.load_genai). The deprecated google.generativeai
 # path was removed. Heavy/optional modules (PIL, requests, groq, openai, anthropic) are also
 # imported only where they are used.
+from core import key_router
 from core.llm_providers import build_gemini_client, gemini_generate
 from core.persona import SELF_FACTS, compose_system_prompt
 from core.security.credential_stripper import strip as _strip_creds
 from core.security.credential_stripper import strip_messages as _strip_messages
-from core.security.rate_limiter import FallbackState
+from core.security.rate_limiter import FallbackState, classify_error
 from core.skills import build_catalog, discover_skills
 from core.telemetry.redact import redact_secrets
 from core.telemetry.usage import messages_text, track_llm
@@ -179,10 +180,10 @@ class Brain:
         timeout = self._request_timeout()
         self.groq_model = getattr(Config, 'GROQ_MODEL', 'qwen/qwen3.8-27b')
         self.groq_client = None
-        if Config.GROQ_API_KEY:
+        if key_router.provider_keys("groq"):
             try:
                 from groq import Groq
-                self.groq_client = Groq(api_key=Config.GROQ_API_KEY, max_retries=0, timeout=timeout)
+                self.groq_client = key_router.client_for("groq", lambda k: Groq(api_key=k, max_retries=0, timeout=timeout))
             except Exception as e:
                 logging.debug("[core/brain.py] groq init failed: %s: %s", type(e).__name__, e)
                 logger.warning("[Groq Init Error]: %s - Groq API will be disabled.", _safe(e))
@@ -193,7 +194,7 @@ class Brain:
         self.gemini_model = None
         self.gemini_chat = None
         self._gemini_failed_key = None
-        self._gemini_enabled = bool(getattr(Config, "GEMINI_API_KEY", ""))
+        self._gemini_enabled = bool(key_router.provider_keys("gemini"))
         # OpenAI + DeepSeek + Mistral (OpenAI-compatible)
         self.openai_client = self.deepseek_client = self.mistral_client = None
         try:
@@ -202,27 +203,20 @@ class Brain:
             logging.debug("[core/brain.py] openai not installed: %s", _e)
             OpenAI = None
         if OpenAI is not None:
-            for attr, key, base in (
-                ("openai_client", Config.OPENAI_API_KEY, None),
-                ("deepseek_client", Config.DEEPSEEK_API_KEY, "https://api.deepseek.com"),
-                ("mistral_client", Config.MISTRAL_API_KEY, "https://api.mistral.ai/v1"),
-            ):
-                if not key:
-                    continue
+            for pid, base in (("openai", None), ("deepseek", "https://api.deepseek.com"), ("mistral", "https://api.mistral.ai/v1")):
+                attr, more = f"{pid}_client", ({"base_url": base} if base else {})
                 try:
-                    kw = {"api_key": key, "max_retries": 0, "timeout": timeout}
-                    if base:
-                        kw["base_url"] = base
-                    setattr(self, attr, OpenAI(**kw))
+                    setattr(self, attr, key_router.client_for(
+                        pid, lambda k, more=more: OpenAI(api_key=k, max_retries=0, timeout=timeout, **more)))
                 except Exception as _e:
                     logging.debug("[core/brain.py] %s init failed: %s: %s", attr, type(_e).__name__, _e)
         # Anthropic
         self.anthropic_client = None
-        if Config.ANTHROPIC_API_KEY:
+        if key_router.provider_keys("anthropic"):
             try:
                 import anthropic
-                self.anthropic_client = anthropic.Anthropic(
-                    api_key=Config.ANTHROPIC_API_KEY, max_retries=0, timeout=timeout)
+                self.anthropic_client = key_router.client_for(
+                    "anthropic", lambda k: anthropic.Anthropic(api_key=k, max_retries=0, timeout=timeout))
             except Exception as e:
                 logging.debug("[core/brain.py] anthropic init failed: %s: %s", type(e).__name__, e)
                 logger.warning("[Anthropic Init Error]: %s", _safe(e))
@@ -233,14 +227,14 @@ class Brain:
         client = getattr(self, "gemini_new_client", None)
         if client is not None:
             return client
-        key = getattr(Config, "GEMINI_API_KEY", "")
+        key = " ".join(key_router.provider_keys("gemini"))
         if not key or getattr(self, "_gemini_failed_key", None) == key:
             return None
         with self._gemini_lock:
             if getattr(self, "gemini_new_client", None) is not None:
                 return self.gemini_new_client
             try:
-                self.gemini_new_client = build_gemini_client(key, self._request_timeout())
+                self.gemini_new_client = key_router.client_for("gemini", lambda k: build_gemini_client(k, self._request_timeout()))
             except Exception as e:
                 logger.warning("[Gemini Init Error]: %s", _safe(e))
                 self.gemini_new_client = None
@@ -290,7 +284,14 @@ class Brain:
 
     def describe_fallback(self) -> str:
         """One or two sentences for "which model are you using" and the performance report."""
-        return self._fallback().describe(self._cloud_providers())
+        words = [self._fallback().describe([p for p in key_router.order(self._active_provider()) if p in self._cloud_providers()])]
+        for name in self._cloud_providers():
+            ring = getattr(self, "gemini_new_client" if name == "gemini" else f"{name}_client", None)
+            if isinstance(ring, key_router.KeyRing):
+                st = ring.status()
+                words.append(f"{name.capitalize()} has {st['keys']} keys, {len(st['resting'])} resting." +
+                             (" Some of them belong to one account and share its limit." if st["shared"] else ""))
+        return " ".join(words)
 
     def _cloud_failed(self, provider: str, model: str, exc) -> None:
         wait = self._fallback().failed(provider, model, exc)
@@ -528,7 +529,7 @@ class Brain:
             self._cloud_failed("anthropic", anthropic_model, e)
             return None
 
-    _GEMINI_FALLBACK_MODELS = ("gemini-flash-latest", "gemini-3.8-flash")
+    _GEMINI_FALLBACK_MODELS = ("gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash")
 
     def _ask_gemini(self, prompt: str, sys_p: str, max_tokens: int | None, history, img_path: str | None) -> str | None:
         client = self._get_gemini_client()
@@ -541,7 +542,7 @@ class Brain:
                    if history_text else prompt)
         text_in, sys_p = _strip_creds(text_in), _strip_creds(sys_p)      # no credentials in a cloud prompt
         fb = self._fallback()
-        tried = []
+        tried, slow = [], 0
         candidates = [gname] + [m for m in self._GEMINI_FALLBACK_MODELS if m != gname]
         for model in candidates:
             admitted, why = fb.admit("gemini", model)
@@ -566,9 +567,11 @@ class Brain:
                 logging.debug("[core/brain.py] gemini call failed: %s: %s", type(e).__name__, e)
                 logger.warning("[Gemini Error (%s)]: %s - Falling back", model, _safe(e))
                 self._cloud_failed("gemini", model, e)
-                # A retired / unknown / overloaded model: try the next known-good model name. Anything else
-                # (quota, network, bad key) goes straight to the next provider.
-                if not ("NOT_FOUND" in msg or "no longer available" in msg or " 404" in msg
+                # A retired / unknown / overloaded model, or one whose own limit is used up: try the next known-good name. One
+                # that hangs too, but only once (each costs 15 s). Anything else goes straight to the next provider.
+                kind = classify_error(e)
+                slow += kind == "timeout" or "DEADLINE_EXCEEDED" in msg
+                if not (kind == "rate_limit" or slow == 1 or"NOT_FOUND" in msg or "no longer available" in msg or " 404" in msg
                         or "UNAVAILABLE" in msg or " 503" in msg):
                     return None
         return None
@@ -836,6 +839,9 @@ class Brain:
                 a_call.fb_model = getattr(Config, 'ANTHROPIC_MODEL', 'claude-haiku-5-5')
                 chain.append(("anthropic", a_call))
 
+            rank = key_router.order(active)
+            chain.sort(key=lambda nc: rank.index(nc[0]))            # stable: the models of one provider keep their order
+
             if img_path:
                 # Text-only models never see the image and would invent a description: only
                 # providers that really receive it may answer.
@@ -1036,12 +1042,13 @@ class Brain:
             sources.append(("ollama", _local))
             local_listed = True
         if is_online():
-            for name, client, model in (
+            rank = key_router.order(active)
+            for name, client, model in sorted((
                 ("groq", getattr(self, "groq_client", None), getattr(self, 'groq_model', getattr(Config, 'GROQ_MODEL', 'openai/gpt-oss-20b'))),
                 ("openai", getattr(self, "openai_client", None), getattr(Config, 'OPENAI_MODEL', 'gpt-4o-mini')),
                 ("deepseek", getattr(self, "deepseek_client", None), getattr(Config, 'DEEPSEEK_MODEL', 'deepseek-chat')),
                 ("mistral", getattr(self, "mistral_client", None), getattr(Config, 'MISTRAL_MODEL', 'mistral-small-latest')),
-            ):
+            ), key=lambda row: rank.index(row[0])):
                 if client and active in ("auto", name) and self._circuit_allows(name) and fb.cooling(name, model) <= 0:
                     stream_models[name] = model
                     sources.append((name, lambda n=name, c=client, m=model: self._stream_chat(n, c, m, cloud_messages, max_tokens)))

@@ -438,7 +438,8 @@ def test_the_reported_session_now_behaves(tmp_path, monkeypatch):
     ctl.execute("opencode and antigravity use thiese")
     assert _wait(lambda: mgr.latest().status == "needs_input")
     assert any("Antigravity can't run on its own here, so I'm using OpenCode" in s for s in said)
-    assert "wants to run Install-Module Flask -Force" in said[-1] and "node" not in said[-1]
+    asks = lambda: [s for s in said if "wants to run Install-Module Flask -Force" in s]  # noqa: E731 - the worker may speak first
+    assert _wait(asks) and "node" not in asks()[0]
 
     for q in ("tell me what is the bromt that you have given to that open code?",
               "tell me the status of the project that i gave?"):

@@ -24,6 +24,20 @@ from dataclasses import dataclass, field
 
 logger = logging.getLogger("Flexie.UI")
 
+def _dpi_aware() -> None:
+    """Real screen pixels everywhere. pyautogui turns this on when it is first imported; until then Windows gives a
+    scaled-down rectangle on a 125% display (seen live: (376,754) for a box at (470,943)), and a click aimed with an
+    earlier rectangle after the import lands in the wrong place."""
+    try:
+        user32 = ctypes.windll.user32
+        if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):     # per-monitor v2
+            user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001 - not Windows, or already set
+        pass
+
+
+_dpi_aware()
+
 MAX_ELEMENTS = 150
 MAX_TEXT = 80
 
@@ -133,12 +147,14 @@ class Snapshot:
     def get(self, el_id: int) -> Element | None:
         return next((e for e in self.elements if e.id == el_id), None)
 
-    def text(self, limit: int = MAX_ELEMENTS, frame=None) -> str:
+    def text(self, limit: int = MAX_ELEMENTS, frame=None, only: set | None = None) -> str:
         """The table the agent reads. With a screen ``frame`` each control also gets its centre in frame pixels
         (Freefall lists elements with their place in the screenshot, so the model can tie the two together)."""
         head = f'Window: "{self.window}" ({self.process}){" [dialog]" if self.modal else ""}, {len(self.elements)} controls'
         rows = []
         for e in self.elements[:limit]:
+            if only is not None and e.id not in only:
+                continue
             row = e.line()
             if frame is not None and any(e.rect):
                 row += " @({},{})".format(*frame.to_frame(*e.center))
@@ -169,15 +185,49 @@ def _process_name(hwnd: int) -> str:
         return "?"
 
 
-def _own_window(hwnd: int) -> bool:
-    """True when the window belongs to Flexie itself (its HUD or console): never a target."""
+_FLEXIE_PIDS: dict = {}
+
+
+def flexie_pids() -> set[int]:
+    """Flexie's own processes: this one and the ones it started (the panel, interface/ui.py, runs as a child)."""
     import os
+    now = time.monotonic()
+    if now - _FLEXIE_PIDS.get("at", -99.0) > 10.0:
+        pids = {os.getpid()}
+        try:
+            import psutil
+            pids |= {c.pid for c in psutil.Process().children(recursive=True)}
+        except Exception:  # noqa: BLE001
+            pass
+        _FLEXIE_PIDS.update(at=now, pids=pids)
+    return _FLEXIE_PIDS["pids"]
+
+
+def _own_window(hwnd: int) -> bool:
+    """True when the window belongs to Flexie itself (its panel, HUD or console): never a target."""
     pid = ctypes.c_ulong()
     ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return pid.value == os.getpid()
+    return pid.value in flexie_pids()
 
 
-def snapshot(hwnd: int | None = None) -> Snapshot:
+def own_window_in_front() -> bool:
+    fg = ctypes.windll.user32.GetForegroundWindow()
+    return bool(fg) and _own_window(fg)
+
+
+def front_target() -> Window | None:
+    """When Flexie's own panel is in front (the user just typed the command there), bring the window behind it,
+    the one the user means, to the front, so 'the window in front' is never Flexie itself."""
+    if not own_window_in_front():
+        return None
+    wins = list_windows(10)
+    if wins:
+        bring_to_front(wins[0])
+        return wins[0]
+    return None
+
+
+def snapshot(hwnd: int | None = None, cap: int = MAX_ELEMENTS) -> Snapshot:
     """Read the foreground window's controls (cached in one cross-process call). Raises UIUnavailable."""
     uia = _client()
     g = _gen()
@@ -200,16 +250,16 @@ def snapshot(hwnd: int | None = None) -> Snapshot:
     for attempt in range(2):
         els = []
         for root_hwnd, layer in roots:
-            if len(els) >= MAX_ELEMENTS:
+            if len(els) >= cap:
                 break
             try:
                 root = win if root_hwnd == hwnd else uia.ElementFromHandle(root_hwnd)
                 found = root.FindAllBuildCache(g.TreeScope_Descendants, cond, cache)
             except Exception:  # noqa: BLE001 - a popup that closed while reading
                 continue
-            _collect(found, els, layer, clip, limit=MAX_ELEMENTS * 3 if browser and not layer else MAX_ELEMENTS)
+            _collect(found, els, layer, clip, limit=cap * 3 if browser and not layer else cap)
         if browser:
-            els = _browser_budget(els)
+            els = _browser_budget(els, cap)
         # Chrome builds a page's accessibility tree only once a client asks: a first read can hold the toolbar only.
         if not browser or attempt or sum(1 for e in els if e.layer == "" and e.role != "button") > 8:
             break
@@ -252,13 +302,13 @@ def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
         return None
 
 
-def _browser_budget(els: list) -> list:
+def _browser_budget(els: list, cap: int = MAX_ELEMENTS) -> list:
     """Windows-MCP: a browser's page gets the room, its own frame (tabs, toolbar, bookmarks) at most
     BROWSER_FRAME_SHARE controls, so a long tab strip never pushes the page out of the table."""
     docs = [e for e in els if e.role == "document" and e.layer == ""]
     page = max(docs, key=lambda e: (e.rect[2] - e.rect[0]) * (e.rect[3] - e.rect[1]), default=None)
     if page is None:
-        out = els[:MAX_ELEMENTS]
+        out = els[:cap]
     else:
         L, T, R, B = page.rect
 
@@ -267,7 +317,7 @@ def _browser_budget(els: list) -> list:
             return e.layer or (L <= cx <= R and T <= cy <= B)
         frame = [e for e in els if not inside(e)]
         content = [e for e in els if inside(e)]
-        keep = set(map(id, frame[:BROWSER_FRAME_SHARE] + content[:MAX_ELEMENTS - min(len(frame), BROWSER_FRAME_SHARE)]))
+        keep = set(map(id, frame[:BROWSER_FRAME_SHARE] + content[:cap - min(len(frame), BROWSER_FRAME_SHARE)]))
         out = [e for e in els if id(e) in keep]
     for i, e in enumerate(out, 1):
         e.id = i
@@ -390,7 +440,7 @@ def _click(el: Element) -> str:
     return "clicked its centre"
 
 
-def act(snap: Snapshot, el_id: int, action: str, text: str = "", pointer: bool = True) -> str:
+def act(snap: Snapshot, el_id: int, action: str, text: str = "", pointer: bool = True, newline: str = "enter") -> str:
     """Do ``action`` (press | type | focus) on control ``el_id`` of ``snap``. Returns what was done.
     Raises Stale, ValueError (impossible action) or UIUnavailable."""
     el = snap.get(el_id)
@@ -405,16 +455,16 @@ def act(snap: Snapshot, el_id: int, action: str, text: str = "", pointer: bool =
             raise ValueError("Flexie never types into a password field")
         if el.role not in TYPABLE:
             raise ValueError(f"#{el.id} is a {el.role}, not a text field")
-        vp = _pattern(el, P_VALUE, "IUIAutomationValuePattern")
+        vp = None if ("\n" in text and newline == "shift+enter") else _pattern(el, P_VALUE, "IUIAutomationValuePattern")
         if vp is not None and not vp.CurrentIsReadOnly:
             vp.SetValue(text)
-            return f'typed into #{el.id}'
+            return f'typed into #{el.id}' + read_back(el, text)
         if not pointer:
             raise ValueError(f"#{el.id} only takes typed keys, and background mode does not use your keyboard")
         el.com.SetFocus()
-        import pyautogui
-        pyautogui.write(text, interval=0.01)
-        return f"focused #{el.id} and typed"
+        time.sleep(0.05)
+        type_text(text, newline=newline)
+        return f"focused #{el.id} and typed" + read_back(el, text)
     if action == "press":
         for pid, iface, call in ((P_INVOKE, "IUIAutomationInvokePattern", "Invoke"),
                                  (P_TOGGLE, "IUIAutomationTogglePattern", "Toggle"),
@@ -435,6 +485,123 @@ def act(snap: Snapshot, el_id: int, action: str, text: str = "", pointer: bool =
             raise ValueError(f"#{el.id} can only be clicked with the mouse, and background mode does not use it")
         return _click(el)
     raise ValueError(f"unknown action {action!r}")
+
+
+# ------------------------------------------------------------------------------------------------ typing
+class Interrupted(RuntimeError):
+    """The window in front changed while typing: the rest was not typed."""
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
+                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_ulong), ("u", _INPUTUNION)]
+
+
+KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x0002, 0x0004
+_VK = {"\n": 0x0D, "\r": 0x0D, "\t": 0x09}
+
+
+# Characters web apps only react to as a real key press: Google Chat, Gmail, Docs and Slack open their
+# "mention someone" list on the @ key itself, and a Unicode '@' arrives as text without opening it (seen live).
+REAL_KEY_CHARS = frozenset("@#")
+MENTION_PAUSE = 0.35
+
+
+def _real_key(ch: str, ev) -> list:
+    """The key presses that type ``ch`` on the current keyboard layout (e.g. Shift+2 for @), or [] when it has none."""
+    try:
+        code = ctypes.windll.user32.VkKeyScanW(ord(ch))
+    except Exception:  # noqa: BLE001
+        return []
+    if code == -1 or code & 0xFFFF == 0xFFFF:
+        return []
+    vk, mods = code & 0xFF, (code >> 8) & 0xFF
+    downs = [m for bit, m in ((1, 0x10), (2, 0x11), (4, 0x12)) if mods & bit]        # Shift, Ctrl, Alt
+    return ([ev(vk=m) for m in downs] + [ev(vk=vk), ev(vk=vk, flags=KEYEVENTF_KEYUP)] +
+            [ev(vk=m, flags=KEYEVENTF_KEYUP) for m in reversed(downs)])
+
+
+def _key_inputs(ch: str) -> list:
+    """Key down + up for one character: Enter / Tab as keys, everything else as UTF-16 units (KEYEVENTF_UNICODE),
+    so Tamil, Hindi, accents and emoji arrive exactly (pyautogui.write drops anything that is not on the keyboard)."""
+    def ev(vk=0, scan=0, flags=0):
+        i = _INPUT(type=1)                              # INPUT_KEYBOARD
+        i.u.ki = _KEYBDINPUT(vk, scan, flags, 0, 0)
+        return i
+    if ch in _VK:
+        return [ev(vk=_VK[ch]), ev(vk=_VK[ch], flags=KEYEVENTF_KEYUP)]
+    if ch in REAL_KEY_CHARS:
+        real = _real_key(ch, ev)
+        if real:
+            return real
+    units = ch.encode("utf-16-le")
+    out = []
+    for k in range(0, len(units), 2):
+        code = int.from_bytes(units[k:k + 2], "little")
+        out += [ev(scan=code, flags=KEYEVENTF_UNICODE), ev(scan=code, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+    return out
+
+
+def _shift_enter() -> list:
+    def ev(vk, flags=0):
+        i = _INPUT(type=1)
+        i.u.ki = _KEYBDINPUT(vk, 0, flags, 0, 0)
+        return i
+    return [ev(0x10), ev(0x0D), ev(0x0D, KEYEVENTF_KEYUP), ev(0x10, KEYEVENTF_KEYUP)]
+
+
+def type_text(text: str, interval: float = 0.004, newline: str = "enter") -> None:
+    """Type ``text`` into the window in front (OpenSkydive backends/real.py _type_win): stops with Interrupted as
+    soon as another window comes to the front, so the rest never lands in the wrong app. ``newline="shift+enter"``
+    types line breaks as Shift+Enter (chat apps, where Enter sends)."""
+    user32 = ctypes.windll.user32
+    start = user32.GetForegroundWindow()
+    text = text.replace("\r\n", "\n")
+    for n, ch in enumerate(text):
+        if user32.GetForegroundWindow() != start:
+            raise Interrupted(f"another window came to the front after {n} of {len(text)} characters; stopped typing")
+        events = _shift_enter() if ch == "\n" and newline == "shift+enter" else _key_inputs(ch)
+        arr = (_INPUT * len(events))(*events)
+        user32.SendInput(len(events), arr, ctypes.sizeof(_INPUT))
+        if ch in REAL_KEY_CHARS:
+            time.sleep(MENTION_PAUSE)                 # the app opens its mention list first, then reads the name
+        elif interval:
+            time.sleep(interval)
+
+
+def _norm(s: str) -> str:
+    return "".join(ch for ch in (s or "").casefold() if ch.isalnum())
+
+
+def read_back(el: Element, text: str) -> str:
+    """Read the field again after typing (Windows-MCP _read_back / Spacedive): '' when it cannot be read."""
+    if el.password or not _norm(text):
+        return ""
+    try:
+        time.sleep(0.1)
+        value = el.com.GetCurrentPropertyValue(PROPS["value"])
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(value, str):
+        return ""
+    if _norm(text) in _norm(value):
+        return " (checked: the field shows the text)"
+    if not value.strip():
+        return " (the field still looks empty: the text may not have arrived)"
+    return " (the field shows different text than typed: check it)"
 
 
 # ------------------------------------------------------------------------------------------------ windows
@@ -469,7 +636,8 @@ def list_windows(limit: int = 30) -> list[Window]:
 
 def find_window(name: str) -> Window | None:
     """The window whose title or program best matches ``name`` ("chrome", "outlook", "notepad")."""
-    low = (name or "").lower().strip()
+    low = (name or "").lower().strip().removesuffix(".exe")
+    low = low.removesuffix(" - google chrome").strip() if low not in ("google chrome",) else "chrome"
     if not low:
         return None
     wins = list_windows()
@@ -505,6 +673,17 @@ def bring_to_front(win: Window) -> bool:
             user32.AttachThreadInput(me, fg_thread, False)
     time.sleep(0.15)
     return ok or user32.GetForegroundWindow() == win.hwnd
+
+
+def element_at(x: int, y: int) -> tuple[str, str] | None:
+    """(role, name) of the control under screen point (x, y), read live; None when unknown."""
+    try:
+        uia = _client()
+        g = _gen()
+        e = uia.ElementFromPoint(g.tagPOINT(int(x), int(y)))
+        return ROLES.get(e.CurrentControlType, "control"), _clean(e.CurrentName)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def window_action(hwnd: int, action: str) -> str:
@@ -567,7 +746,7 @@ def select_option(snap: Snapshot, el_id: int, option: str, pointer: bool = True)
 def read_text(snap: Snapshot, el_id: int | None = None, limit: int = 1500) -> str:
     """The text of control #el_id (its value, or a document's text), or of the whole window."""
     if el_id is None:
-        return " | ".join(e.name + (f": {e.value}" if e.value and not e.password else "")
+        return " | ".join(full_name(e) + (f": {e.value}" if e.value and not e.password else "")
                           for e in snap.elements if e.name)[:limit]
     el = snap.get(el_id)
     if el is None:
@@ -581,7 +760,17 @@ def read_text(snap: Snapshot, el_id: int | None = None, limit: int = 1500) -> st
             return _clean_long(rng.GetText(limit))
     except Exception:  # noqa: BLE001
         pass
-    return (el.value or el.name)[:limit]
+    return (el.value or full_name(el))[:limit]
+
+
+def full_name(e: Element) -> str:
+    """The control's whole name (the table cuts names at MAX_TEXT characters)."""
+    if len(e.name) < MAX_TEXT - 1 or e.com is None:
+        return e.name
+    try:
+        return _clean_long(e.com.CurrentName) or e.name
+    except Exception:  # noqa: BLE001
+        return e.name
 
 
 def _clean_long(s: str) -> str:

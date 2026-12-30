@@ -3,7 +3,17 @@ import re
 
 
 def handle_file_rename(orch, c):
-    orch.speak(orch.files.rename_item(c))
+    orch.files.last_rename = None
+    orch.speak(orch.files.rename_item(_as_typed(orch, c)))
+    done = getattr(orch.files, "last_rename", None)
+    if done and hasattr(orch, "push_undo"):
+        def back(old=done[0], new=done[1]):
+            if not os.path.exists(new) or (os.path.exists(old) and os.path.normcase(old) != os.path.normcase(new)):
+                return f"I can't undo that rename: {os.path.basename(new)} was moved or the old name is taken."
+            os.rename(new, old)
+            return f"Renamed it back to {os.path.basename(old)}."
+        orch.push_undo("the rename", back)
+        orch.ctx.update(last_path=done[1])
     return True
 
 
@@ -15,11 +25,16 @@ def _choose_candidate(orch, cands):
     """Read the candidates back and wait for a number or a name. Returns a path or None."""
     listing = "; ".join(f"{i + 1}: {os.path.basename(p)}" for i, p in enumerate(cands))
     orch.speak(f"I found {len(cands)} matches. {listing}. Which one? Say the number or the name.")
-    try:
-        ans = (orch.voice.listen(timeout=8) or "").strip()
-    except Exception:
-        ans = ""
-    if not ans:
+    names = [os.path.basename(p).lower() for p in cands]
+
+    def is_choice(text):                      # a number or one of the names; anything else is a new command
+        t = text.lower().strip(" .!?")
+        return bool(re.fullmatch(rf"(?:the\s+)?(?:number\s+)?(?:\d+|{'|'.join(_NUMBER_WORDS)})(?:\s+one)?", t)
+                    or re.fullmatch(r"cancel|none|no|stop|never\s*mind", t)
+                    or (len(t) >= 2 and any(t in n for n in names)))
+    from core import answer_box
+    ans = answer_box.listen_or_type(orch.voice, timeout=8, accept=is_choice).strip()
+    if not ans or re.fullmatch(r"(?:cancel|none|no|stop|never\s*mind)[.!?]*", ans.lower()):
         return None
     low = ans.lower()
     m = re.search(r"\b(\d+)\b", low)
@@ -57,10 +72,39 @@ def handle_file_delete(orch, c):
     return True
 
 
+def _as_typed(orch, c: str) -> str:
+    """``c`` with the capitals the user used ("Test5.html"); handlers get lower-cased text."""
+    raw = getattr(orch, "_raw_command", None)
+    if isinstance(raw, str):
+        at = raw.lower().find(c.lower().strip())
+        if at >= 0 and len(raw.lower()) == len(raw):
+            return raw[at:at + len(c.strip())]
+    return c
+
+
+def _ask_replace_or_keep(orch):
+    """Question for a file name that is taken. Returns "replace", "keep" or "cancel"; silence keeps both files."""
+    def ask(path: str) -> str:
+        from core import answer_box
+        orch.speak(f"{os.path.basename(path)} already exists there. Replace it, or keep both?")
+        words = r"\b(?:replace|overwrite|keep|both|cancel|stop|never\s*mind|don'?t|no|yes)\b"
+        ans = answer_box.listen_or_type(orch.voice, timeout=8, accept=lambda t: bool(re.search(words, t.lower()))
+                                        and len(t.split()) <= 6).lower()
+        if re.search(r"\b(?:cancel|stop|never\s*mind)\b", ans):
+            return "cancel"
+        if re.search(r"\b(?:replace|overwrite)\b", ans) and not re.search(r"\b(?:don'?t|not|no)\b", ans):
+            return "replace"
+        return "keep"                                    # "keep both", a bare yes / no, or no answer: nothing is lost
+    return ask
+
+
 def handle_file_save(orch, c):
+    from utils.file_names import wanted_name, without_name
+    typed = _as_typed(orch, c)
+    c = without_name(typed, wanted_name(typed)[0]).lower()     # words inside the file name are not a topic
     content = ""
     # Advanced: If it's a 'create about' request OR a code request, use AI to generate content
-    if any(x in c for x in ["content of", "about", "code", "script", "py", "program"]):
+    if re.search(r"\b(?:content of|about|code|script|py|python|program)\b", c):
         query = c
         if "content of" in c:
             query = c.split("content of")[-1].strip()
@@ -83,11 +127,19 @@ def handle_file_save(orch, c):
     if orch.ctx.last_path and os.path.isdir(orch.ctx.last_path):
         t_dir = orch.ctx.last_path
 
-    res = orch.files.create_document(c, content, target_dir=t_dir)
+    res = orch.files.create_document(typed, content, target_dir=t_dir, on_exists=_ask_replace_or_keep(orch))
     if hasattr(orch.files, "last_created_path") and orch.files.last_created_path:
         orch.ctx.update(active_document=orch.files.last_created_path, last_path=orch.files.last_created_path)
     orch.speak(res)
     return True
+
+
+def _open_target(c: str) -> str:
+    """'open the theater folder' -> 'theater'. Only whole words at the ends go: 'find application form' keeps its name."""
+    t = re.sub(r"^\s*(?:please\s+)?(?:find|open)\b\s*(?:(?:the|my)\b\s*)?(?:(?:folder|app)\b\s*(?:(?:called|named)\b\s*)?)?",
+               "", c, flags=re.I)
+    t = re.sub(r"\s+(?:folder|app)\s*[.!?]*$", "", t, flags=re.I).strip()
+    return t or c.strip()
 
 
 def handle_file_op(orch, c):
@@ -98,7 +150,7 @@ def handle_file_op(orch, c):
         if hasattr(orch, "push_undo") and hasattr(orch.files, "undo_organize"):
             orch.push_undo("organizing the desktop", orch.files.undo_organize)
     elif "create" in c or "new folder" in c:
-        path = orch.files.create_folder(c)
+        path = orch.files.create_folder(_as_typed(orch, c))
         orch.ctx.update(last_path=path)
         if hasattr(orch, "push_undo") and path and os.path.isdir(path):
             def _remove(p=path):
@@ -111,7 +163,7 @@ def handle_file_op(orch, c):
         orch.speak(f"Created folder '{os.path.basename(path)}' at {os.path.dirname(path)}.")
     else:
         # Default to searching and opening
-        target = re.sub(r"(find|open|the|folder|app)", "", c).strip()
+        target = _open_target(c)
         res = orch.files.open_item(target)
         if hasattr(orch.files, "last_opened_path") and orch.files.last_opened_path:
             orch.ctx.update(active_document=orch.files.last_opened_path, last_path=orch.files.last_opened_path)
@@ -127,7 +179,7 @@ def handle_knowledge_search(orch, c):
     if "recent" in c:
         orch.speak(orch.knowledge.list_recent_documents())
     else:
-        query = re.sub(r"(search my files for|search my files|find in my documents|what do my notes say about)", "", c).strip()
+        query = re.sub(r"\b(search my files for|search my files|find in my documents|what do my notes say about)\b", "", c).strip()
         if "what do my notes say about" in c:
             # The user explicitly asked a question about their files: only now may
             # file previews be sent to the LLM.

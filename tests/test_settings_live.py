@@ -73,6 +73,7 @@ def test_orb_style_is_validated_saved_and_reported(env_file):
 
 def test_orchestrator_tells_the_floating_orb_to_switch_after_saving():
     import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[1] / "core" / "orchestrator.py").read_text(encoding="utf-8")
+    core = pathlib.Path(__file__).resolve().parents[1] / "core"
+    src = "".join((core / n).read_text(encoding="utf-8") for n in ("orchestrator.py", "orchestrator_ui.py"))
     assert 'send_to_ui("ORB_STYLE", orb_style())' in src and "self.brain.reload_providers()" in src
     assert 'metrics["disk"]' in src and 'metrics["net"]' in src

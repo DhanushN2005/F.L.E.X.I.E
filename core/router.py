@@ -84,6 +84,28 @@ TYPO_MAP = {
 
 # Natural language override patterns: (pattern, intent, confidence)
 # Checked BEFORE compiled triggers to intercept conversational phrasing.
+# "volume" / "mute" in a sentence that is about something else: a file name, a mail, a question about the word, geometry.
+_NOT_SOUND = (r"(?!.*\b(?:volume|mute|unmute|louder|quieter)[\w-]*\.\w{1,5}\b)(?!.*\bvolume\s+mixer\b)"
+              r"(?!.*\bvolume\s+of\s+(?:a|an|\w+\s+and)\s+(?!song|video|track|movie)\w)"
+              r"(?!.*\bvolume\s+of\s+(?:the\s+|this\s+)?(?:sphere|cube|cuboid|cylinder|cone|box|prism|pyramid|tank|water|gas|"
+              r"liquid|earth|trade|trades|trading|sales|orders)\b)"
+              r"(?!.*\bwhat\s+(?:does|do|is\s+meant\s+by)\s+(?:the\s+word\s+)?(?:volume|mute)\b)"
+              r"(?!\s*(?:hey\s+flexi\w*[, ]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:"
+              r"(?:send|mail|email|e-mail|message|text|whatsapp|reply|forward|rename|delete|remove|erase|move|copy|note|"
+              r"remember|write|create|search|google|find|look\s+up|research|summari[sz]e|translate|define|explain|"
+              r"calculate|compute|remind|schedule)\b|make\s+(?:me\s+)?an?\b|tell\s+(?!me\b)|"
+              r"play\s+(?:the\s+song\s+)?volume\b))")
+_SOUND_1 = (r"^" + _NOT_SOUND + r".*?"
+            r"\b(?:(?:set|turn|increase|decrease|raise|lower|reduce|down|up|change)\s+(?:the\s+)?)?volume\b")
+_SOUND_2 = r"^" + _NOT_SOUND + r".*?\b(?:volume\s*(?:up|down|to|by|\d+)|mute|unmute|quieter|louder)\b"
+
+
+def is_volume_command(text: str) -> bool:
+    """Is this about the PC's sound level (and not a file, mail or question that contains the word)?"""
+    t = (text or "").lower().strip()
+    return bool(re.search(_SOUND_1, t) or re.search(_SOUND_2, t))
+
+
 NL_OVERRIDES = [
     # ── "go to sleep" = stop listening until the wake word (it used to EXIT Flexie). The PC's own sleep stays
     #    "sleep" / "put the pc to sleep" (power). ──
@@ -153,8 +175,10 @@ NL_OVERRIDES = [
      r"(?:turn|switch|put)\s+(?:your\s+)?(?:voice|speech)\s+(?:back\s+)?on|(?:turn|switch)\s+on\s+(?:your\s+)?(?:voice|speech)|"
      r"(?:voice|speech)\s+(?:back\s+)?on|(?:speak|talk)\s+(?:again|out\s+loud|aloud)|voice\s+mode)\W*$", "voice_unmute", 0.98),
     # ── System volume/audio controls (must fire before any media/youtube fallback) ──
-    (r"\b(?:(?:set|turn|increase|decrease|raise|lower|reduce|down|up|change)\s+(?:the\s+)?)?volume\b", "media", 0.99),
-    (r"\b(?:volume\s*(?:up|down|to|by|\d+)|mute|unmute|quieter|louder)\b", "media", 0.99),
+    (_SOUND_1, "media", 0.99),
+    (_SOUND_2, "media", 0.99),
+    (r"^\s*(?:please\s+)?(?:open|show|launch|start)\s+(?:the\s+|windows\s+)?volume\s+mixer\W*$", "app_op", 0.97),
+    (r"^\s*(?:please\s+)?rename\s+\S+", "file_rename", 0.95),
 
     # ── Filesystem ops — must fire before any youtube pattern ────────────────
     (r"\b(?:create|make|add)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory)\b", "file_op", 0.99),
@@ -383,7 +407,8 @@ NL_OVERRIDES = [
     (r"\b(pomodoro|focus\s+(?:timer|session|mode|time)|start\s+(?:focusing|focus|work\s+session)|break\s+timer|work\s+(?:timer|session|break))\b", "pomodoro", 0.9),
 
     # IP Lookup
-    (r"\b(what(?:'?s|\s+is)\s+my\s+(?:public\s+)?ip|my\s+ip\s+address|ip\s+(?:address|info|lookup|location|address)|lookup\s+(?:an?\s+)?ip|find\s+(?:my\s+)?ip|where\s+(?:am\s+i|is\s+my\s+ip))\b", "ip_lookup", 0.9),
+    (r"\b(what(?:'?s|\s+is)\s+my\s+(?:public\s+)?(?:ip|pi|i\.p\.?)\b|(?:tell|give|show|get|check)\s+(?:me\s+)?(?:what\s+)?my\s+"
+     r"(?:public\s+)?ip|my\s+(?:public\s+)?ip\s*\??$|my\s+ip\s+address|ip\s+(?:address|info|lookup|location|address)|lookup\s+(?:an?\s+)?ip|find\s+(?:my\s+)?ip|where\s+(?:am\s+i|is\s+my\s+ip))\b", "ip_lookup", 0.9),
 
     # Text Tools
     (r"\b(word\s+count|character\s+count|count\s+(?:the\s+)?(?:words?|chars?|characters?|letters?)|how\s+many\s+(?:words?|characters?|letters?))\b", "text_tools", 0.9),
@@ -583,6 +608,7 @@ NL_OVERRIDES.insert(0, (r"^\s*(?:please\s+)?(?:shut\s*down|power\s*off|turn\s*of
 # A website address is a page to open in the browser, not an application name.
 NL_OVERRIDES.insert(0, (r"^\s*(?:please\s+)?(?:open|go\s+to|visit|navigate\s+to|take\s+me\s+to|browse\s+to)\s+(?:https?://)?(?:www\.)?[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|in|dev|ai|co|edu|gov|app)\b\S*\s*$", "browser_navigate", 0.97))
 # ── Edge-case guards (found by probing tricky wording; see tests/test_edge_cases.py). Highest priority: inserted last. ──
+_SAVE_LEAD = re.compile(r"^\s*(?:please\s+|can\s+you\s+|could\s+you\s+|just\s+)*(?:save|store|export|write|create|make|put)\b", re.I)
 _DANGER_WORDS = r"(?:shut\s*down|shutdown|power\s*off|turn\s*off|restart|reboot|delete|erase|wipe|format|remove|uninstall|sleep|hibernate|log\s*off|sign\s*out)"
 # "can you shut down the pc" is a request for the computer, not for Flexie to quit
 NL_OVERRIDES.insert(0, (r"^\s*(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:shut\s*down|power\s*off|turn\s*off|restart|reboot)\s+(?:the\s+|my\s+)?(?:pc|computer|laptop|system|machine)\b", "power", 0.97))
@@ -1624,6 +1650,15 @@ class IntentRouter:
                 return hit
         except Exception:  # noqa: BLE001
             pass
+
+        # 0.08. SAVE UNDER A NAME: "save the file in download as test5.html". Taken only when every word is explained
+        # (core/leftover.py); anything more goes on to the rules below and the language model.
+        if _SAVE_LEAD.match(cmd):
+            from core import leftover
+            from utils.file_names import wanted_name
+            name = wanted_name(cmd)[0]
+            if re.search(r"\.[a-z][a-z0-9]{0,7}$", name) and not leftover.unread(cmd, "file_save"):
+                return "file_save", 0.95
 
         # 0.1. NATURAL LANGUAGE OVERRIDES: Regex patterns for conversational phrasing
         for pattern, intent, confidence in _NL_COMPILED:

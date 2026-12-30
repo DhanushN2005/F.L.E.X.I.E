@@ -193,14 +193,14 @@ def test_auth_rejection_is_logged_and_surfaced_once():
 
 
 def test_network_loop_uses_rejection_notifier():
-    src = (ROOT / "core" / "orchestrator.py").read_text(encoding="utf-8")
+    src = "".join((ROOT / "core" / n).read_text(encoding="utf-8") for n in ("orchestrator.py", "orchestrator_ui.py"))
     assert "self._note_auth_rejection()" in src
     assert "rejected message without valid token" in src
 
 
 def test_deep_search_prefix_is_routed_to_research():
     """The PyQt spotlight sends '?query' as DEEP_SEARCH:<query>."""
-    src = (ROOT / "core" / "orchestrator.py").read_text(encoding="utf-8")
+    src = "".join((ROOT / "core" / n).read_text(encoding="utf-8") for n in ("orchestrator.py", "orchestrator_ui.py"))
     assert 'msg.startswith("DEEP_SEARCH:")' in src
 
     from core.router import IntentRouter

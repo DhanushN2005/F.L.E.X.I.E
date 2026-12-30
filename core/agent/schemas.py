@@ -17,6 +17,7 @@ class AgentActionSchema(BaseModel):
     tool: str | None = Field(default=None, min_length=1, max_length=64)
     args: dict[str, Any] = Field(default_factory=dict)
     tools: list[ToolInvocation] | None = None
+    done: str | None = None          # with "tools" in interactive mode: what to say when they all ran
     final: str | None = None
     ask: str | None = None
     chat: bool | None = None
@@ -32,6 +33,8 @@ class AgentActionSchema(BaseModel):
         ]
         if sum(1 for k in kinds if k) != 1:
             raise ValueError("Action must set exactly one of: tool, tools, final, ask, or chat=true")
+        if self.done is not None and not self.tools:
+            raise ValueError("'done' goes only with a 'tools' list")
         return self
 
 

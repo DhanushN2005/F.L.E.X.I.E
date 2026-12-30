@@ -28,6 +28,7 @@ from core.jobs.scaffold import scaffold_project
 from core.jobs.slugify import create_job_workspace
 from core.jobs.store import JobStore
 from utils.config import Config
+from utils.known_folders import folder as known_folder
 
 logger = logging.getLogger("flexie.jobs.manager")
 
@@ -287,8 +288,7 @@ class JobManager:
         that job explicitly; the title never selects a workspace.
         """
         ws_root = workspace_root or getattr(
-            Config, "CODE_OUTPUT_DIR", os.path.join(os.path.expanduser("~"), "Downloads")
-        )
+            Config, "CODE_OUTPUT_DIR", None) or known_folder("downloads")
         meter = _Counter()
         brain = _MeteredBrain(self._brain, meter) if self._brain else None
         spec = generate_project_spec(request_text, brain=brain, voice=self._voice)

@@ -83,6 +83,9 @@ _UNAVAILABLE = re.compile(r"\b(?:503|502|529)\b|service unavailable|overloaded|\
 _TIMEOUT = re.compile(r"time[d ]?\s?out|timeout|deadline exceeded", re.I)
 
 
+_DAILY = re.compile(r"per[ _]?day|\b[rt]pd\b|daily", re.I)
+
+
 def _status(exc) -> int | None:
     for obj in (exc, getattr(exc, "response", None)):
         for name in ("status_code", "code", "status"):
@@ -207,6 +210,7 @@ class FallbackState:
         self.limiter = RateLimiter(rpm, clock=clock)
         self.last_ok: tuple[str, str, float] | None = None     # (provider, model, wall time)
         self.local_fallback_used = 0
+        self.daily_hit = 0.0              # when a model last said that the whole day's allowance is used up
         self._skipped: set[str] = set()
         self._lock = threading.Lock()
 
@@ -227,14 +231,24 @@ class FallbackState:
         return True, ""
 
     # -- after a call
+    def busy_words(self) -> str:
+        """What to tell the user when no model answered: a minute's limit and a day's limit need different advice."""
+        if self.daily_hit and time.monotonic() - self.daily_hit < 3600:
+            return ("Today's free limit of my AI service is used up, so I did nothing. Plain commands still work; for the rest, "
+                    "try again later or add another AI key in the settings.")
+        return "My AI service is busy right now, so I did nothing. Please say it again in a few seconds."
+
     def failed(self, provider: str, model: str | None, exc) -> float:
         """Park provider+model when ``exc`` is a 429 / 503 / timeout. Returns the cooldown (0: not a cooldown error)."""
         kind = classify_error(exc)
         if kind is None:
             return 0.0
+        if kind == "rate_limit" and _DAILY.search(str(exc)):
+            self.daily_hit = time.monotonic()
         return self.cooldowns.cool(provider, model or "", kind, retry_after(exc))
 
     def succeeded(self, provider: str, model: str | None) -> None:
+        self.daily_hit = 0.0
         self.cooldowns.clear(provider, model or "")
         self.last_ok = (provider, model or "", time.time())
 

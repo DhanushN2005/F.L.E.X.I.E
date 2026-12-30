@@ -50,7 +50,20 @@ def _ddg_html(query: str, n: int) -> list[dict]:
     return out[:n]
 
 
-BACKENDS = [_ddgs, _ddg_html]
+def _wikipedia(query: str, n: int) -> list[dict]:
+    """Its open search service: answers when the search sites refuse for a while (they limit how often one PC may ask)."""
+    import html
+    import re
+
+    import requests
+    r = requests.get("https://en.wikipedia.org/w/api.php", timeout=8, headers={"User-Agent": "desktop-assistant/1.0"},
+                     params={"action": "query", "list": "search", "srsearch": query, "srlimit": n, "format": "json"})
+    r.raise_for_status()
+    return [{"title": x["title"], "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(x["title"].replace(" ", "_")),
+             "snippet": html.unescape(re.sub(r"<[^>]+>", "", x.get("snippet", "")))} for x in r.json()["query"]["search"]]
+
+
+BACKENDS = [_ddgs, _ddg_html, _wikipedia]
 
 
 def search(query: str, n: int = 5) -> list[dict]:

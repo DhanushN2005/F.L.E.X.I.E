@@ -627,7 +627,7 @@ def test_en25_requirements_are_vetted_before_pip(tmp_path, monkeypatch):
     eng = _dev()
     req = tmp_path / "requirements.txt"
     calls = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **k: calls.append(argv))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: calls.append(argv) or subprocess.CompletedProcess(argv, 0, b"", b""))
     for bad in ("-r evil.txt", "git+https://evil/x.git", "pkg @ https://evil/x.whl", "--index-url http://evil"):
         req.write_text(f"requests\n{bad}\n")
         assert "Refused" in eng._install_vetted_requirements(str(req))

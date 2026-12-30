@@ -1,6 +1,5 @@
 import logging
 import re
-import urllib.parse
 
 from utils.path_resolver import PathResolver
 
@@ -26,6 +25,12 @@ def handle_research(orch, c):
     orch.speak(f"Researching {query}...")
     search_results = _web_search(query)
 
+    if not search_results:                                      # no pages: never pass the model's own memory off as results
+        if is_price_query(query):
+            orch.speak("The web search gave me nothing, so I can't tell you real prices. Please try again in a moment.")
+            return True
+        orch.speak("The web search gave me nothing, so this is from what my AI already knows. It may be out of date.")
+
     # Step 2: Get comprehensive summary from LLM
     if is_price_query(query):
         prompt = (f"The user wants prices or a comparison: {query}\n\nWeb search results:\n{search_results}\n\n"
@@ -43,7 +48,7 @@ def handle_research(orch, c):
     prompt = f"""You are a research assistant providing detailed information. Provide a COMPREHENSIVE summary about: {query}
 
 Web search results for reference:
-{search_results}
+{search_results or "(none: answer from general knowledge and say plainly when something may be out of date)"}
 
 IMPORTANT: Your response MUST be at least 300 words (about 10-15 lines of text). Do NOT be brief.
 
@@ -72,6 +77,9 @@ Write in a clear, informative style. Use headings and bullet points for readabil
     # Use a custom system prompt for research to allow longer responses
     summary = orch.brain.ask(prompt, system_override="You are a research assistant. Provide detailed, comprehensive responses with at least 300 words. Do NOT be brief. Do not use any tools or functions - just return the text response.")
 
+    if not summary and search_results:                          # no AI to write it up: the pages' own words are still useful
+        orch.speak("My AI service is busy, so here is what the pages say. " + " ".join(search_results.split())[:700])
+        return True
     if not summary:
         orch.speak("I couldn't find enough information about that topic.")
         return True
@@ -88,7 +96,8 @@ Write in a clear, informative style. Use headings and bullet points for readabil
 
             # Generate filename from query
             filename = _generate_filename(query)
-            full_path = os.path.join(file_path, filename)
+            from engines.files import FileManager
+            full_path = FileManager._unique_path(os.path.join(file_path, filename))      # an older one is kept
 
             # Write the content
             with open(full_path, 'w', encoding='utf-8') as f:
@@ -149,50 +158,9 @@ def _parse_research_query(c):
 
 
 def _web_search(query):
-    """Perform a web search and return results."""
-    try:
-        import requests
-        from bs4 import BeautifulSoup
-
-        # Use DuckDuckGo HTML search (no API key needed)
-        url = f"https://html.duckduckgo.com/html/?q={urllib.parse.quote_plus(query)}"
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
-
-        response = requests.get(url, headers=headers, timeout=10)
-        soup = BeautifulSoup(response.text, "html.parser")
-
-        results = []
-        for result in soup.select(".result")[:5]:
-            title_el = result.select_one(".result__a")
-            snippet_el = result.select_one(".result__snippet")
-
-            if title_el and snippet_el:
-                title = title_el.get_text(strip=True)
-                snippet = snippet_el.get_text(strip=True)
-                results.append(f"{title}\n{snippet}")
-
-        if results:
-            return "\n\n".join(results)
-        else:
-            # Fallback: Use LLM to generate information
-            return _fallback_search(query)
-
-    except Exception as _e:
-        logging.debug("[core/handlers/research.py:153] Swallowed exception: %s: %s", type(_e).__name__, _e)
-        return _fallback_search(query)
-
-
-def _fallback_search(query):
-    """Fallback search using LLM when web search fails."""
-    try:
-        from core.brain import Brain
-        brain = Brain()
-        return brain.ask(f"Provide key facts and information about: {query}. Be concise but comprehensive.")
-    except Exception as _e:
-        logging.debug("[core/handlers/research.py:163] Swallowed exception: %s: %s", type(_e).__name__, _e)
-        return f"Information about {query} (web search unavailable)"
+    """Titles and snippets of real pages, or "" when the search gave nothing."""
+    from core.connectors_notes.websearch import search
+    return "\n\n".join(f"{r['title']}\n{r['snippet']}" for r in search(query, 5) if r.get("snippet"))
 
 
 def _generate_filename(query):

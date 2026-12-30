@@ -15,7 +15,11 @@ def handle_dev_build(orch, c):
     ).strip()
     if not desc:
         orch.speak("What kind of project should I build for you?")
-        desc = orch.voice.listen(timeout=10)
+        from core import answer_box
+        desc = answer_box.listen_or_type(orch.voice, timeout=10, accept=answer_box.is_free_text)
+        if re.fullmatch(r"\s*(?:cancel|stop|nothing|none|no|never\s*mind)\s*[.!?]*", desc or "", re.I):
+            desc = ""
+            orch.speak("Okay, I won't build anything.")
 
     if desc:
         res = orch.dev.autonomous_build(desc)

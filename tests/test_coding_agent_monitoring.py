@@ -326,6 +326,7 @@ def test_a_question_pauses_the_run_and_the_answer_resumes_the_same_session(tmp_p
                   on_event=lambda r, kind, **kw: events.append((kind, kw)))
     assert _wait(lambda: run.status == "needs_input")
     assert not done.is_set() and run.active and m.active_run() is run          # still the one active run
+    assert _wait(lambda: any(k == "needs_input" for k, _p in events))          # announced a moment after the status
     kind, kw = next((k, p) for k, p in events if k == "needs_input")
     assert kw["needs"].kind == "question" and "Python or JavaScript" in kw["needs"].text
     with pytest.raises(ca.ActiveRunError):

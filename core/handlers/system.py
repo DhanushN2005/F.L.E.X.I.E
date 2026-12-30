@@ -129,6 +129,9 @@ def power_action(c: str) -> str | None:
     return None
 
 
+_POWER_CODE = re.compile(r"\bcode\s+red\b", re.I)
+
+
 def handle_power(orch, c):
     action = power_action(c)
     if action == "cancel":                       # "cancel shutdown" must never shut down
@@ -140,8 +143,9 @@ def handle_power(orch, c):
         return True
     if action in ("shutdown", "restart"):        # High-Level Security for Power Actions
         orch.speak("Security protocol active. Please provide the authorization code to proceed with system power action.")
-        auth = orch.voice.listen(timeout=5)
-        if auth and "code red" in auth.lower():
+        from core import answer_box
+        auth = answer_box.listen_or_type(orch.voice, timeout=5, accept=lambda t: bool(_POWER_CODE.search(t)))
+        if _POWER_CODE.search(auth or ""):
             orch.speak("Authorization confirmed. Initiating power command.")
             SystemCtrl.power(action)
             orch.speak(f"The computer will {'restart' if action == 'restart' else 'shut down'} in 10 seconds. "
@@ -408,10 +412,16 @@ def _pick_window(orch, target: str, windows: list):
     more = f", and {len(windows) - len(shown)} more" if len(windows) > len(shown) else ""
     orch.speak(f"I found {len(windows)} {target} windows. {listing}{more}. "
                "Which one should I close? Say a number, 'all', or 'cancel'.")
-    try:
-        ans = (orch.voice.listen(timeout=8) or "").strip().lower()
-    except Exception:
-        ans = ""
+    titles = [w["title"].lower() for w in shown]
+
+    def is_choice(text):                      # a number, 'all', 'cancel' or part of a title; the rest is a new command
+        t = text.lower().strip(" .!?")
+        return bool(re.fullmatch(rf"(?:the\s+)?(?:number\s+)?(?:\d+|{'|'.join(_NUMBER_WORDS)})(?:\s+one)?", t)
+                    or re.fullmatch(r"(?:close\s+)?(?:all|every|everything)(?:\s+of\s+them|\s+one)?", t)
+                    or any(re.fullmatch(re.escape(w.strip()), t) for w in _CANCEL_WORDS)
+                    or (len(t) >= 3 and any(t in x for x in titles)))
+    from core import answer_box
+    ans = answer_box.listen_or_type(orch.voice, timeout=8, accept=is_choice).strip().lower()
     if not ans or any(w in ans + " " for w in _CANCEL_WORDS):
         return None
     if re.search(r"\ball\b|\bevery\b|\beverything\b", ans):
@@ -580,7 +590,7 @@ def handle_auto_save(orch, c):
 
 def handle_comm(orch, c):
     if "whatsapp" in c:
-        target = re.sub(r"(whatsapp|message|send|to)", "", c).strip()
+        target = re.sub(r"\s+", " ", re.sub(r"\b(?:whatsapp|message|send|to)\b", "", c)).strip()
         if target:
             orch.speak(f"Opening WhatsApp for {target}...")
             orch.browser.navigate(f"https://web.whatsapp.com/send?phone={target}")

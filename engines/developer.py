@@ -126,11 +126,18 @@ class DeveloperEngine:
         except Exception:
             return "Package installation skipped (no confirmation available)."
         try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "--no-input", "--", *clean],
-                           capture_output=True, timeout=120, cwd=os.path.dirname(req_path))
+            done = subprocess.run([sys.executable, "-m", "pip", "install", "--no-input", "--", *clean],
+                                  capture_output=True, timeout=120, cwd=os.path.dirname(req_path))
         except Exception as e:
             logging.debug("Pip install failed: %s", e)
             return f"Package installation failed: {e}"
+        if done.returncode != 0:
+            err = done.stderr or b""
+            err = err.decode("utf-8", "replace") if isinstance(err, bytes) else str(err)
+            lines = [ln.strip() for ln in err.splitlines() if ln.strip()]
+            why = next((ln for ln in lines if ln.lower().startswith("error")), lines[-1] if lines else "no details given")
+            logging.warning("pip install failed (%s): %s", done.returncode, err[-2000:])
+            return f"Package installation failed: {why[:200]}"
         return "Installed vetted requirements."
 
     def _run_generated_script(self, script_path: str, folder: str, executor_cls=None) -> str:

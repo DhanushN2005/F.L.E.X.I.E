@@ -567,7 +567,8 @@ def _slug(name: str) -> str:
 
 
 def output_dir() -> str:
-    d = os.environ.get("FLEXIE_3D_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "Flexie 3D")
+    from utils.known_folders import app_folder
+    d = os.environ.get("FLEXIE_3D_DIR") or app_folder("documents", "Flexie 3D")
     os.makedirs(d, exist_ok=True)
     return d
 

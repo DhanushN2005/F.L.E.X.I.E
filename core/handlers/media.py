@@ -48,6 +48,8 @@ def handle_play_youtube(orch, c):
                 result = orch.yt.play_video(clean_c)
                 if result:
                     orch.speak(result)
+                if result and not str(result).startswith("Now playing"):
+                    return                                        # it said what went wrong; nothing is playing
                 from core import ui_events
                 ui_events.media(orch, clean_c, "playing")
                 if hasattr(orch, "voice") and orch.voice:
@@ -81,7 +83,8 @@ def handle_youtube(orch, c):
 
     # Advanced Controls — use word-boundary matching so "stopwatch" ≠ "stop"
     yt_actions = {
-        "pause": ["pause video", "halt video", "resume video"],
+        "resume": ["resume video", "resume the video", "unpause", "continue the video"],
+        "pause": ["pause video", "halt video"],
         "fullscreen": ["fullscreen", "full screen", "maximize"],
         "theatre": ["theatre", "theater", "wide"],
         "captions": ["caption", "subtitle", "cc "],

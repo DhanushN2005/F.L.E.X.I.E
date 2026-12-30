@@ -79,7 +79,7 @@ class PathResolver:
         resolved = self._resolve_natural_language(path_str)
         if resolved:
             if default_extension and not os.path.splitext(resolved)[1] and resolved != str(self.home):
-                known = {str(self.home / v) for v in FOLDER_SUBPATHS.values()}
+                known = {self._resolve_natural_language(k) for k in FOLDER_SUBPATHS}
                 if resolved not in known:
                     resolved += default_extension
             return resolved
@@ -120,7 +120,8 @@ class PathResolver:
                 key = m.group(1)
         if key is None:
             return None
-        return str(self.home.joinpath(FOLDER_SUBPATHS[key], *rest))
+        from utils.known_folders import folder
+        return os.path.join(folder(FOLDER_SUBPATHS[key], str(self.home)), *rest)
 
     def resolve_filename(self, filename: str, content_hint: str = "") -> str:
         """

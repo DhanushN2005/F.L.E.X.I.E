@@ -111,7 +111,8 @@ class DesktopControl:
         self._pyautogui = None
         self._pyperclip = None
         # Path only: the folder is created lazily on the first screenshot, never at construction.
-        self._screenshot_dir = os.path.join(os.path.expanduser("~"), "Desktop", "flexie_screenshots")
+        from utils.known_folders import app_folder
+        self._screenshot_dir = app_folder("desktop", "flexie_screenshots")
         self._held_keys: set[str] = set()
         self._screen: tuple[int, int] | None = None
 

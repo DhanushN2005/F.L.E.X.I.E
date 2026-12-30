@@ -1096,16 +1096,16 @@ async function pollApi() {
 }
 
 /* ---------------------------------------------------------------- settings */
-var draft = { keys: {}, models: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null };
+var draft = { keys: {}, add_keys: {}, models: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null };
 function dirtyCount(part) {
-  var n = 0, k; if (part === 'providers' || !part) { for (k in draft.keys) if (draft.keys[k]) n++; n += Object.keys(draft.models).length + Object.keys(draft.remove).length + (draft.active != null ? 1 : 0) + (draft.ollama_url != null ? 1 : 0) + (draft.ollama_model != null ? 1 : 0); }
+  var n = 0, k; if (part === 'providers' || !part) { for (k in draft.keys) if (draft.keys[k]) n++; n += Object.keys(draft.add_keys).length; n += Object.keys(draft.models).length + Object.keys(draft.remove).length + (draft.active != null ? 1 : 0) + (draft.ollama_url != null ? 1 : 0) + (draft.ollama_model != null ? 1 : 0); }
   if (part === 'behavior' || !part) n += Object.keys(draft.behavior).length; if (part === 'appearance' || !part) n += draft.orb_style != null ? 1 : 0; return n;
 }
 function markDirty() {
   var t = dirtyCount(); $('savebar').classList.toggle('on', t > 0 && $('v-settings').classList.contains('on')); $('saveMsg').replaceChildren(t ? h('b', { text: t + (t === 1 ? ' change' : ' changes') }) : '', t ? ' not saved yet' : '');
   [['bProv', 'providers'], ['bBeh', 'behavior'], ['bApp', 'appearance']].forEach(function (p) { var n = dirtyCount(p[1]), b = $(p[0]); b.textContent = n; b.style.display = n ? 'inline-block' : 'none'; });
 }
-function clearDraft() { draft = { keys: {}, models: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null }; editing = {}; }
+function clearDraft() { draft = { keys: {}, add_keys: {}, models: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null }; editing = {}; }
 function onSnapshot(s) { snap = s; clearDraft(); renderSettings(); renderServices(); renderHealth(); renderAboutModels(); markDirty(); }
 function renderAboutModels() { if (!snap) return; var b = $('aModels'); b.replaceChildren(); snap.providers.forEach(function (p) { b.appendChild(h('span', { class: 'tag', text: p.label })); }); b.appendChild(h('span', { class: 'tag', text: 'Ollama (local)' })); }
 function onSaved(r) {
@@ -1126,7 +1126,7 @@ function keyBlock(p) {
   if (p.has_key && !editing[p.id] && !draft.remove[p.id]) {
     var ed = h('button', { class: 'btn sm', type: 'button', text: 'Edit', title: 'Replace the saved key' }); ed.onclick = function () { editing[p.id] = true; renderSettings(); };
     var rm = h('button', { class: 'btn sm danger', type: 'button', text: 'Remove', title: 'Forget the saved key' });
-    rm.onclick = function () { confirmBox('Remove the ' + p.label + ' key?', 'Flexie will stop using ' + p.label + ' after you press Save and apply. You can add the key again any time.', 'Remove key', true).then(function (ok) { if (ok) { draft.remove[p.id] = true; renderSettings(); markDirty(); } }); };
+    rm.onclick = function () { confirmBox((p.more_keys || []).length ? 'Remove all ' + (p.more_keys.length + 1) + ' ' + p.label + ' keys?' : 'Remove the ' + p.label + ' key?', 'Flexie will stop using ' + p.label + ' after you press Save and apply. You can add the key again any time.', 'Remove key', true).then(function (ok) { if (ok) { draft.remove[p.id] = true; renderSettings(); markDirty(); } }); };
     return h('div', { class: 'keyrow' }, h('div', { class: 'masked', title: 'The saved key is never shown; only its last characters' , text: p.hint || 'Saved key' }), ed, rm);
   }
   if (draft.remove[p.id]) { var un = h('button', { class: 'btn sm', type: 'button', text: 'Undo' }); un.onclick = function () { delete draft.remove[p.id]; renderSettings(); markDirty(); }; return h('div', { class: 'keyrow' }, h('div', { class: 'masked', text: 'Key will be removed when you save' }), un); }
@@ -1138,6 +1138,21 @@ function keyBlock(p) {
   show.onclick = function () { clearTimeout(hideT); if (key.type === 'password') { key.type = 'text'; show.textContent = 'Hide'; hideT = setTimeout(function () { key.type = 'password'; show.textContent = 'Show'; }, 10000); } else { key.type = 'password'; show.textContent = 'Show'; } };
   var parts = [key, show]; if (p.has_key) { var cancel = h('button', { class: 'btn sm', type: 'button', text: 'Cancel' }); cancel.onclick = function () { editing[p.id] = false; delete draft.keys[p.id]; renderSettings(); markDirty(); }; parts.push(cancel); }
   return h('div', {}, h('div', { class: 'keyrow' }, parts[0], parts[1], parts[2] || null), msg);
+}
+var ROTATE = ['groq', 'gemini', 'openai', 'deepseek', 'mistral', 'anthropic'];
+function moreKeys(p) {
+  if (!p.has_key || draft.remove[p.id] || ROTATE.indexOf(p.id) < 0) return null;
+  var box = h('div', {});
+  (p.more_keys || []).forEach(function (k) {
+    var id = p.id + ':' + k.n, gone = !!draft.remove[id], b = h('button', { class: 'btn sm' + (gone ? '' : ' danger'), type: 'button', text: gone ? 'Undo' : 'Remove', 'aria-label': (gone ? 'Keep ' : 'Remove ') + p.label + ' key ' + k.n });
+    b.onclick = function () { if (gone) delete draft.remove[id]; else draft.remove[id] = true; renderSettings(); markDirty(); };
+    box.appendChild(h('div', { class: 'keyrow' }, h('div', { class: 'masked', text: gone ? 'Key ' + k.n + ' will be removed when you save' : 'Key ' + k.n + ': ' + k.hint }), b));
+  });
+  var inp = h('input', { class: 'in', type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: 'Add another ' + p.label + ' key (used when the first is busy)', 'aria-label': 'Another ' + p.label + ' API key' }), msg = h('div', { class: 'help' });
+  inp.value = draft.add_keys[p.id] || '';
+  inp.oninput = function () { var v = inp.value.trim(), bad = v && (/[\s,;]/.test(v) || v.length < 8 || v.length > 300); inp.setAttribute('aria-invalid', bad ? 'true' : 'false'); msg.textContent = bad ? 'That does not look like one API key (no spaces, 8 to 300 characters).' : v && (p.id === 'groq' || p.id === 'gemini') ? 'A key from the same ' + p.label + (p.id === 'groq' ? ' organization' : ' project') + ' shares its daily limit.' : '';
+    if (v && !bad) draft.add_keys[p.id] = v; else delete draft.add_keys[p.id]; markDirty(); };
+  box.appendChild(h('div', { class: 'keyrow' }, inp)); box.appendChild(msg); return box;
 }
 function testLine(p) {
   var t = provTest[p.id], ok = lastOk(p.id), el = h('div', { class: 'tres', role: 'status' });
@@ -1176,7 +1191,7 @@ function renderSettings() {
     test.disabled = !p.has_key || !!draft.remove[p.id] || (provTest[p.id] && provTest[p.id].state === 'testing'); test.onclick = function () { testProvider(p); };
     var link = p.help ? h('a', { class: 'link', href: 'https://' + p.help.replace(/^https?:\/\//, ''), target: '_blank', rel: 'noopener noreferrer', text: 'Get API key \u2197' }) : h('span', {});
     box.appendChild(h('div', { class: 'panel pc' }, h('div', { class: 'hd' }, logo, h('div', {}, h('b', { text: p.label }), h('small', { text: act === p.id ? 'In use for every request' : (p.model || '') })), h('span', { class: 'pill ' + (st[0] || ''), text: st[1] })),
-      h('div', {}, h('label', { class: 'lbl', text: 'API key' }), keyBlock(p)), h('div', {}, h('label', { class: 'lbl', text: 'Model' }), model), dl,
+      h('div', {}, h('label', { class: 'lbl', text: 'API key' }), keyBlock(p), moreKeys(p)), h('div', {}, h('label', { class: 'lbl', text: 'Model' }), model), dl,
       h('div', { class: 'acts' }, link, test), testLine(p)));
   });
   var ou = $('olUrl'), om = $('olModel'); ou.value = (snap.ollama && snap.ollama.url) || ''; om.value = (snap.ollama && snap.ollama.model) || '';
@@ -1224,7 +1239,7 @@ $('routeSeg').querySelectorAll('button').forEach(function (b) { b.onclick = func
 $('routeSel').onchange = function () { draft.active = this.value === snap.active ? null : this.value; renderSettings(); markDirty(); };
 $('discard').onclick = function () { clearDraft(); renderSettings(); markDirty(); };
 $('save').onclick = function () {
-  var pl = {}; if (Object.keys(draft.keys).length) pl.keys = draft.keys; if (Object.keys(draft.models).length) pl.models = draft.models; if (Object.keys(draft.remove).length) pl.remove = Object.keys(draft.remove); if (draft.active != null) pl.active = draft.active;
+  var pl = {}; if (Object.keys(draft.keys).length) pl.keys = draft.keys; if (Object.keys(draft.add_keys).length) pl.add_keys = draft.add_keys; if (Object.keys(draft.models).length) pl.models = draft.models; if (Object.keys(draft.remove).length) pl.remove = Object.keys(draft.remove); if (draft.active != null) pl.active = draft.active;
   if (draft.ollama_url != null) pl.ollama_url = draft.ollama_url; if (draft.ollama_model != null) pl.ollama_model = draft.ollama_model; if (Object.keys(draft.behavior).length) pl.behavior = draft.behavior; if (draft.orb_style != null) pl.orb_style = draft.orb_style;
   if (DEMO) { toast('Demo mode', 'Nothing was saved.', 'var(--orange)'); return; }
   if (sendRaw('SAVE_SETTINGS:' + JSON.stringify(pl))) { this.disabled = true; this.textContent = 'Applying...'; document.querySelectorAll('#prov input[type=password]').forEach(function (i) { i.value = ''; }); }

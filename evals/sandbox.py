@@ -87,6 +87,13 @@ def env_for(root: Path, live: bool = False) -> dict:
         for k in list(env):
             if k.endswith("_API_KEY"):
                 env.pop(k)
+    local = os.environ.get("FLEXIE_SANDBOX_OLLAMA", "")
+    if live and local:
+        # Only the model on this PC: empty keys win over the copied .env, so no online allowance is used.
+        keys = [ln.split("=", 1)[0].strip() for ln in (root / ".env").read_text(encoding="utf-8", errors="replace").splitlines()
+                if "_API_KEY" in ln.split("=", 1)[0]] if (root / ".env").is_file() else []
+        env.update({k: "" for k in [*keys, *(k for k in env if k.endswith("_API_KEY"))]})
+        env.update({"OLLAMA_URL": local.rstrip("/") + "/api/generate", "OLLAMA_HOST": local, "FLEXIE_SANDBOX_OLLAMA": local})
     if os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
         env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
     return env
@@ -357,6 +364,11 @@ def guard_flexie(orch) -> None:
                      "type_text", "run_cmd", "close_app", "close_window", "close_all_known_apps", "snap_window"):
             if hasattr(SystemCtrl, name):
                 setattr(SystemCtrl, name, staticmethod(_recorder(f"system.{name}", True)))
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                                     # Notepad is an in-memory one
+        from core.tasks import desk
+        desk.BACKEND = desk.FakeDesk(RECORDER.add)
     except Exception:  # noqa: BLE001
         pass
     voice = getattr(orch, "voice", None)

@@ -7,6 +7,7 @@ import webbrowser
 from pathlib import Path
 
 from utils.config import Config
+from utils.known_folders import folder as known_folder
 
 
 def _prefs(task):
@@ -27,13 +28,13 @@ def _resolve_code_dir(save_path: str) -> str:
         if requested.is_absolute():
             candidates.append(requested)
         elif any(k in save_path.lower() for k in ("downloads", "download", "my download")):
-            candidates = [home / "Downloads", home / "OneDrive" / "Downloads",
+            candidates = [Path(known_folder("downloads", str(home))), home / "Downloads", home / "OneDrive" / "Downloads",
                           Path(os.environ.get("USERPROFILE", "")) / "Downloads"]
         elif any(k in save_path.lower() for k in ("desktop", "desktop folder")):
-            candidates = [home / "Desktop", home / "OneDrive" / "Desktop"]
+            candidates = [Path(known_folder("desktop", str(home))), home / "Desktop", home / "OneDrive" / "Desktop"]
     if not candidates:
         candidates.append(Path(Config.CODE_OUTPUT_DIR).expanduser())
-    candidates += [home / "Documents", Path(os.getcwd()) / "context" / "created_html"]
+    candidates += [Path(known_folder("documents", str(home))), Path(os.getcwd()) / "context" / "created_html"]
     for c in candidates:
         try:
             c.mkdir(parents=True, exist_ok=True)

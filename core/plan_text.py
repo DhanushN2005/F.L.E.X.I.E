@@ -90,6 +90,11 @@ def _next_word(masked: str, pos: int) -> str:
     return match.group(0).lower() if match else ""
 
 
+# "... and what is 12 times 12", "... and who is the ceo of nvidia": a second question
+_QUESTION = re.compile(r"\s*(?:(?:what|who|when|where|why|how|which)(?:'s|\s+(?:is|are|was|were|does|do|did|can|will|many|much|old|far|long))"
+                       r"|what\s+(?:time|day|date))\b", re.I)
+
+
 def split_clauses(text: str) -> list[str]:
     """Split a request into steps; always returns at least one element for non-empty input."""
     if not text or not text.strip():
@@ -105,11 +110,12 @@ def split_clauses(text: str) -> list[str]:
         sequencer = word in _ALWAYS_SPLIT
         if not sequencer:
             # "and"/"next"/bare comma: only a new step if a command verb comes next
-            if following not in COMMAND_VERBS:
+            if following not in COMMAND_VERBS and not _QUESTION.match(masked[m.end():]):
                 continue
             # compound infinitive: "to sort and print the list" stays one step
             before = masked[start:m.start()].rstrip()
-            if re.search(r"\bto\s+\w+$", before, re.I):
+            own = re.match(r"\s*\w+\s+(?:it|them|that|this|those|these|the\s+(?:answer|result|summary|output)s?)\b", masked[m.end():], re.I)
+            if not own and re.search(r"\bto\s+[^\W\d]+$", before, re.I):
                 continue
         parts.append(masked[start:m.start()])
         start = m.end()

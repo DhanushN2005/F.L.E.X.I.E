@@ -58,6 +58,11 @@ def handle_age(orch, c):
         if dates:
             date_str = f"{dates[0][0]}-{int(dates[0][1]):02d}-{int(dates[0][2]):02d}"
             response = orch.age_calc.age(date_str)
+        elif re.search(r"\bborn\s+(?:in\s+)?(?:19|20)\d\d\b", cmd):
+            from datetime import date
+            turns = date.today().year - int(re.search(r"\bborn\s+(?:in\s+)?(\d{4})", cmd)[1])
+            response = (f"You turn {turns} this year, so you are {turns - 1} until your birthday and {turns} after it."
+                        if turns > 0 else "That year has not passed yet.")
         else:
             response = "Provide a birthdate. Say 'age 1990-05-15' or 'next birthday 1990-05-15'."
 

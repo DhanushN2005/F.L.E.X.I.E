@@ -5,10 +5,12 @@ def handle_capability_delegation(orch, intent, c, silent):
         return False
     orch.logger.info(f"[REGISTRY] Routed '{intent}' to Capability '{capability}'")
     try:
+        if capability == "browser" and intent in ("browser_navigate", "browser_control"):
+            return False      # the handlers read the command; the agent took the whole sentence as a web address
         if capability == "browser":
             from adapters.browser_adapter import LegacyBrowserAdapter
             from agents.browser_agent import BrowserAgent
-            res = BrowserAgent(LegacyBrowserAdapter(orch.browser)).execute_task({"action": intent, "target": c, "command": c})
+            res = BrowserAgent(LegacyBrowserAdapter(orch.browser)).execute_task({"action": intent, "target": c, "command": c, "brain": orch.brain})
             if res and "unavailable" not in str(res).lower():
                 if not silent:
                     orch.speak(res)

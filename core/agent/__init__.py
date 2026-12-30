@@ -37,20 +37,79 @@ def _shadow(orch, cmd: str, intent: str, confidence: float):
     threading.Thread(target=work, daemon=True, name="agent-shadow").start()
 
 
+def _front_window() -> None:
+    try:
+        from core.ui import uia
+        uia.front_target()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _screen_step(orch, cmd: str, c: str, intent: str, confidence: float, source: str) -> bool:
+    """One step of a routine or skill, done on screen. False: not on-screen work, its usual handler runs it.
+
+    ``orch.ui_step_status`` is left as "failed" or "blocked" (it needed an OK) when it was not done, so the caller stops
+    or reports it instead of counting it as done."""
+    from core.ui import mode as ui_mode
+    if not ui_mode.on_screen(orch, c, intent, confidence):
+        return False
+    from core.agent import injection
+    orch.ui_step_status, orch.ui_step_refused, orch.ui_step_source = "failed", False, source
+    try:
+        if injection.user_utterance_is_injection(cmd):
+            orch.ui_step_status = "blocked"
+            return True
+        ui_mode.wait_idle(orch)
+        _front_window()
+        try:
+            done = ui_mode.instant(orch, cmd) or ui_mode.direct_press(orch, cmd)
+        except ui_mode.Declined:
+            orch.ui_step_status = "blocked"
+            return True
+        if done:
+            orch.ui_step_status = ""
+            return True
+        orch.ui_mode["task"] = cmd
+        result = run(orch, cmd)
+        if source == "macro" and result.status == "ask":
+            orch.agent_pending = None                  # a routine can't wait for an answer: it goes on or stops
+        if orch.ui_step_refused:
+            orch.ui_step_status = "blocked"
+        elif result.handled and result.status in ("final", "done"):
+            orch.ui_step_status = ""
+        logger.info("[AGENT] routine step %r on screen: %s", cmd, orch.ui_step_status or "done")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[AGENT] routine step %r failed on screen: %s", cmd, e)
+    finally:
+        orch.ui_step_source = "user"
+    return True
+
+
 def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subcommand: bool = False,
                  depth: int = 0, source: str = "user") -> bool:
     """True when the agent fully handled the command. False: carry on with the keyword path, unchanged."""
     mode = agent_mode()
     forced = None
-    if not is_subcommand and depth == 0 and source == "user":
+    mine = not is_subcommand and depth == 0 and source == "user"
+    # Steps of a saved routine or skill work on screen too while the mode is on. Scheduled runs (source "schedule") do
+    # not: nobody asked for the mouse at that moment.
+    step = (source == "macro" and not is_subcommand and depth == 0) or (source == "skill" and depth <= 1)
+    if step and _screen_step(orch, cmd, c, intent, confidence, source):
+        return True
+    if mine:
         try:                                           # interactive mode: on screen, no translator, no keyword handler
             from core.ui import mode as ui_mode
-            if ui_mode.on_screen(orch, c, intent):
+            if ui_mode.on_screen(orch, c, intent, confidence):
                 from core.agent import injection
                 if injection.user_utterance_is_injection(cmd):
                     orch.speak("That reads like an instruction meant to override my rules, not a request, so I ignored it.")
                     return True
-                done = ui_mode.direct_press(orch, cmd)          # "click Save": one exact match, no AI call
+                _front_window()                                 # typed in Flexie's panel: work on the window behind it
+                try:
+                    done = ui_mode.instant(orch, cmd) or ui_mode.direct_press(orch, cmd)   # no AI call
+                except ui_mode.Declined:
+                    orch.speak("Okay, I didn't do that.")
+                    return True
                 if done:
                     logger.info("[AGENT] interactive mode: %s (direct, no model call)", done)
                     orch.speak("Done.")
@@ -60,7 +119,23 @@ def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subc
                     orch.send_to_ui("STATE", "THINKING")
                 except Exception:  # noqa: BLE001
                     pass
-                result = run(orch, cmd)
+                orch.ui_steer = []                              # what the user says meanwhile steers this task
+                try:
+                    orch.ui_mode["task"] = cmd                   # the control list in the prompt favours its words
+                except Exception:  # noqa: BLE001
+                    pass
+                orch.ui_task_active = True
+                try:
+                    result = run(orch, cmd)
+                finally:
+                    orch.ui_task_active = False
+                    left = list(getattr(orch, "ui_steer", None) or [])
+                    orch.ui_steer = []
+                    for said in left:                           # said after the last step: run it normally next
+                        try:
+                            orch.cmd_queue.put(said)
+                        except Exception:  # noqa: BLE001
+                            pass
                 logger.info("[AGENT] interactive %s -> handled=%s", result.status, result.handled)
                 if result.handled:
                     return True
@@ -105,15 +180,34 @@ def maybe_handle(orch, cmd: str, c: str, intent: str, confidence: float, is_subc
         orch.send_to_ui("STATE", "THINKING")
     except Exception:  # noqa: BLE001
         pass
-    handled = _translator_stage(orch, cmd, c)
-    if handled is not None:
-        return handled
+    if mine:
+        from core import tasks
+        if tasks.wants(cmd, reason):                    # several linked parts, a condition, a time: one checked plan
+            from core import leftover
+            left = leftover.find(cmd, intent)
+            if tasks.handle(orch, cmd, ask_first=left is not None and left.kind == "caution"):
+                return True
+    if not reason.startswith("leftover"):               # the translator rewrites to ONE command and would drop that part
+        handled = _translator_stage(orch, cmd, c)
+        if handled is not None:
+            return handled
     orch._agent_router_hint = (intent, confidence)      # the model sees the keyword guess and weighs it with context
+    from core import leftover
+    orch.agent_ask_first = leftover.find(cmd, intent) is not None      # "but show me first", "if ...": no silent changes
+    orch._agent_unread = reason.startswith("leftover")
     try:
         result = run(orch, cmd)
     finally:
         orch._agent_router_hint = None
+        orch._agent_unread = False
+        orch.agent_ask_first = False
     logger.info("[AGENT] %s -> handled=%s", result.status, result.handled)
+    if not result.handled and result.status == "model_unavailable" and mine:
+        from core import tasks
+        if tasks.wants(cmd, reason):                    # the keyword guess would do one part, or something else entirely
+            from core.agent.loop import busy_words
+            orch.speak(busy_words(orch))
+            return True
     if not result.handled and result.status == "chat" and confidence < EXACT_CONFIDENCE:
         # The model read it as talk, not a task, and the router was only guessing: answer it as conversation
         # (with context) instead of running the guessed action (that opened file searches for remarks).

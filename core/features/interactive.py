@@ -53,10 +53,10 @@ def handle(orch, command: str) -> bool:
 
 
 register("interactive_mode", handle,
-         patterns=[(r"^\s*(?:please\s+)?(?:start|enable|turn\s+on|switch\s+(?:on|to)|go\s+(?:into|to)|enter|stop|disable|"
-                    r"turn\s+off|exit|leave|end|quit)\s+(?:the\s+)?interactive(?:\s+mode)?\s*$", 0.98),
-                   (r"^\s*is\s+interactive\s+mode\s+on\W*$|^\s*interactive(?:\s+mode)?\s+status\W*$", 0.97),
-                   (r"^\s*(?:please\s+)?(?:(?:turn|switch|put)\s+(?:the\s+)?)?interactive(?:\s+mode)?\s+(?:on|off)\W*$", 0.98),
+         patterns=[(r"^\s*(?:please\s+)?(?:start|enable|activate|deactivate|begin|turn\s+on|switch\s+(?:on|to)|go\s+(?:into|to)|"
+                    r"enter|stop|disable|turn\s+off|exit|leave|end|quit)\s+(?:the\s+)?(?:interactive|interative|interactve|intractive|interacive|interactiv|interractive|inter\s+active)(?:\s+mode)?\W*$", 0.98),
+                   (r"^\s*is\s+interactive\s+mode\s+on\W*$|^\s*(?:interactive|interative|interactve|intractive|interacive|interactiv|interractive|inter\s+active)(?:\s+mode)?\s+status\W*$", 0.97),
+                   (r"^\s*(?:please\s+)?(?:(?:turn|switch|put)\s+(?:the\s+)?)?(?:interactive|interative|interactve|intractive|interacive|interactiv|interractive|inter\s+active)(?:\s+mode)?\s+(?:on|off)\W*$", 0.98),
                    (r"^\s*(?:please\s+)?(?:start|enable|turn\s+on|switch\s+(?:on|to)|use|enter|go\s+into|stop|disable|"
                     r"turn\s+off|exit|leave|end)\s+(?:the\s+)?(?:guide|private|background|dry[\s-]?run)(?:\s+mode)?\s*$",
                     0.98)],

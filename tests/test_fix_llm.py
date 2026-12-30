@@ -4,7 +4,6 @@ Every network client is a fake: no real LLM, no Ollama, no sockets except a loop
 """
 from __future__ import annotations
 
-import http.client
 import json
 import sqlite3
 import subprocess
@@ -22,7 +21,7 @@ import core.brain as brain_mod
 import core.inference.ollama as _oll
 from core.brain import Brain, _Uncacheable
 from core.llm_providers import LLMProvider, LLMProviderManager, ProviderStatus
-from core.telemetry.usage import UsageTracker, begin_job, end_job, set_tracker, track_llm
+from core.telemetry.usage import UsageTracker, set_tracker, track_llm
 from utils.config import Config
 
 _REAL_OLLAMA_AVAILABLE = _oll.ollama_available
@@ -314,22 +313,6 @@ def test_ask_retries_a_network_blip_at_most_once(monkeypatch):
     with pytest.raises(RuntimeError):
         b.ask("hello again")
     assert n["c"] == 1                                       # rate limits are never retried
-
-
-def test_model_hub_retry_is_not_multiplied(monkeypatch):
-    from unittest.mock import MagicMock
-
-    import core.model_hub as hub_mod
-    from core.model_hub import ModelHub, TaskType
-
-    sleeps = []
-    _patch_sleep(monkeypatch, hub_mod, lambda s: sleeps.append(s))
-    hub = ModelHub()
-    hub.check_ollama_health = lambda: (False, [])
-    brain = MagicMock()
-    brain.ask.side_effect = Exception("429 Too Many Requests")
-    assert hub.route_and_ask("x", task=TaskType.CODE, brain=brain) == ""
-    assert brain.ask.call_count == 2 and len(sleeps) == 1 and sleeps[0] < 0.5
 
 
 # =============================================================== LM-5 validation of local / JSON answers
@@ -711,142 +694,6 @@ class _Resp:
         return False
 
 
-def test_hub_health_uses_base_url_and_is_cached_and_shared(monkeypatch):
-    from core.model_hub import ModelHub
-
-    urls = []
-    body = json.dumps({"models": [{"name": "nomic-embed-text"}, {"name": "llama3.2:3b"}]}).encode()
-
-    def fake_urlopen(req, timeout=None):
-        urls.append(req.full_url)
-        return _Resp(body)
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    monkeypatch.setattr(Config, "OLLAMA_URL", "http://localhost:11434/api/generate", raising=False)
-    monkeypatch.setattr(_oll, "ollama_available", _REAL_OLLAMA_AVAILABLE)   # undo the autouse stub
-    monkeypatch.setattr("core.model_hub.ollama_available", _REAL_OLLAMA_AVAILABLE)
-    _oll.reset_health_cache()
-    hub = ModelHub()
-    healthy, models = hub.check_ollama_health()
-    assert healthy and models == ["nomic-embed-text", "llama3.2:3b"]
-    assert set(urls) == {"http://localhost:11434/api/tags"}                  # not '/api/generate/api/tags'
-    n = len(urls)
-    hub.check_ollama_health()
-    hub.check_ollama_health()
-    assert len(urls) == n                                                    # 30 s TTL: no per-call probe
-    assert _REAL_OLLAMA_AVAILABLE("http://localhost:11434") is True and len(urls) == n   # one shared cache
-    assert Brain._ollama_base() == "http://localhost:11434"
-
-
-def test_hub_marks_ollama_down_when_unreachable(monkeypatch):
-    from core.model_hub import ModelHub
-
-    def refuse(req, timeout=None):
-        raise OSError("refused")
-
-    monkeypatch.setattr("urllib.request.urlopen", refuse)
-    monkeypatch.setattr(_oll, "ollama_available", _REAL_OLLAMA_AVAILABLE)
-    monkeypatch.setattr("core.model_hub.ollama_available", _REAL_OLLAMA_AVAILABLE)
-    _oll.reset_health_cache()
-    assert ModelHub().check_ollama_health() == (False, [])
-
-
-def test_hub_never_picks_embedding_model_and_passes_options():
-    from core.model_hub import ModelHub, TaskType
-
-    hub = ModelHub()
-    hub.check_ollama_health = lambda: (True, ["nomic-embed-text:latest", "mistral:7b"])
-    seen = {}
-    hub._execute_ollama = lambda prompt, model, system=None, **kw: (seen.update(model=model, **kw), "local")[1]
-    assert hub.route_and_ask("hi", task=TaskType.ROUTE) == "local"
-    assert seen["model"] == "mistral:7b" and seen["max_tokens"] == 512 and seen["temperature"] == 0.1
-    hub.check_ollama_health = lambda: (True, ["nomic-embed-text:latest"])     # only an embedder: skip local
-    assert hub.route_and_ask("hi", task=TaskType.ROUTE) == ""
-
-
-def test_execute_ollama_uses_generate_endpoint_options_and_ledger(monkeypatch, tracker):
-    from core.model_hub import ModelHub
-
-    sent = {}
-
-    def fake_urlopen(req, timeout=None):
-        sent["url"], sent["payload"] = req.full_url, json.loads(req.data)
-        return _Resp(json.dumps({"response": " hi ", "prompt_eval_count": 7, "eval_count": 3}).encode())
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    hub = ModelHub()
-    tok = begin_job("job-1")
-    assert hub._execute_ollama("p", "m", max_tokens=99, temperature=0.2) == "hi"
-    end_job(tok)
-    assert sent["url"] == "http://localhost:11434/api/generate"
-    assert sent["payload"]["options"] == {"num_predict": 99, "temperature": 0.2}
-    rep = hub.tracker.get_job_report("job-1")
-    assert (rep["prompt_tokens"], rep["completion_tokens"], rep["calls"]) == (7, 3, 1)
-
-
-def test_token_tracker_does_not_double_count_with_ledger(tracker):
-    from core.model_hub import TokenTracker
-
-    tt = TokenTracker()
-    tok = begin_job("j")
-    with track_llm("groq", "m", prompt_text="a" * 40) as c:
-        c.done("b" * 40)
-    end_job(tok)
-    assert tt.get_job_report("j")["calls"] == 1              # the ledger is the only source
-    assert tt.get_summary_report()["total_tokens"] == tracker.summary()["total_tokens"]
-    tt.record("x", "code", 10, 5, job_id="j2")               # explicit records still work
-    assert tt.get_job_report("j2")["total_tokens"] == 15
-
-
-def test_bridge_threaded_constant_time_auth_history_and_stream():
-    from core.model_hub import ModelHub, OpenAIBridgeServer
-
-    hub = ModelHub()
-    started, release = threading.Event(), threading.Event()
-    seen = {}
-
-    def slow(prompt, task=None, system_override=None, history=None, **kw):
-        seen.update(prompt=prompt, history=history, system=system_override)
-        started.set()
-        release.wait(2.0)
-        return "bridge answer"
-
-    hub.route_and_ask = slow
-    srv = OpenAIBridgeServer(hub, port=0, token="s3cret")
-    assert srv.start()
-    port = srv._server.server_address[1]
-    try:
-        results = {}
-
-        def post(stream):
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-            body = json.dumps({"stream": stream, "messages": [
-                {"role": "system", "content": "be nice"}, {"role": "user", "content": "first"},
-                {"role": "assistant", "content": "ok"}, {"role": "user", "content": "second"}]})
-            c.request("POST", "/v1/chat/completions", body, {"Authorization": "Bearer s3cret"})
-            r = c.getresponse()
-            results["post"] = (r.status, r.getheader("Content-Type"), r.read().decode())
-
-        t = threading.Thread(target=post, args=(True,))
-        t.start()
-        assert started.wait(2.0)
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)        # served WHILE the first is blocked
-        c.request("GET", "/v1/models", headers={"Authorization": "Bearer s3cret"})
-        assert c.getresponse().status == 200
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
-        c.request("GET", "/v1/models", headers={"Authorization": "Bearer wrong"})
-        assert c.getresponse().status == 401
-        release.set()
-        t.join(3)
-    finally:
-        srv.stop()
-    status, ctype, text = results["post"]
-    assert status == 200 and ctype == "text/event-stream" and "bridge answer" in text and "[DONE]" in text
-    assert seen["system"] == "be nice" and seen["prompt"] == "second"
-    assert seen["history"] == [{"role": "user", "content": "first"}, {"role": "assistant", "content": "ok"}]
-    assert "compare_digest" in Path(ROOT / "core" / "model_hub.py").read_text(encoding="utf-8")
-
-
 # =============================================================== LM-14 event bus + collector
 def _fresh_bus():
     from core.event_bus.bus import EventBus
@@ -1104,3 +951,21 @@ def _no_groq_sibling_models(monkeypatch):
     (Config.GROQ_FALLBACK_MODELS) is covered in test_fix_projects_and_images.py."""
     from utils.config import Config
     monkeypatch.setattr(Config, "GROQ_FALLBACK_MODELS", (), raising=False)
+
+
+def test_ollama_health_uses_the_base_url_and_one_shared_cache(monkeypatch):
+    urls = []
+
+    class Up:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: urls.append(req.full_url) or Up())
+    monkeypatch.setattr(Config, "OLLAMA_URL", "http://localhost:11434/api/generate", raising=False)
+    _oll.reset_health_cache()
+    assert _REAL_OLLAMA_AVAILABLE() and _REAL_OLLAMA_AVAILABLE("http://localhost:11434")
+    assert urls == ["http://localhost:11434/api/tags"] and Brain._ollama_base() == "http://localhost:11434"

@@ -408,7 +408,7 @@ def test_orchestrator_unsigned_or_malformed_settings_are_not_applied(monkeypatch
 
 def test_approval_messages_the_web_page_must_answer_are_understood_by_the_orchestrator():
     """The modal answers with APPROVE:<id> / REJECT:<id> / APPROVE / CANCEL: all handled server side."""
-    src = (ROOT / "core" / "orchestrator.py").read_text(encoding="utf-8")
+    src = "".join((ROOT / "core" / n).read_text(encoding="utf-8") for n in ("orchestrator.py", "orchestrator_ui.py"))
     assert 'msg in ("CONFIRM", "confirm", "APPROVE", "approve")' in src and 'msg.startswith(("CONFIRM:", "APPROVE:"))' in src
     assert 'msg.startswith(("REJECT:", "DENY:"))' in src and 'msg in ("STOP", "CANCEL", "stop", "cancel")' in src
     assert os.path.exists(ROOT / "core" / "settings_service.py")

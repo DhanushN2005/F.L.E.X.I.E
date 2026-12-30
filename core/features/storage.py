@@ -571,7 +571,8 @@ untouched for {INACTIVE_DAYS}+ days. Folders inside another listed folder are no
 
 
 def reports_dir() -> str:
-    d = os.environ.get("FLEXIE_REPORTS_DIR") or os.path.join(os.path.expanduser("~"), "Documents", "Flexie Reports")
+    from utils.known_folders import app_folder
+    d = os.environ.get("FLEXIE_REPORTS_DIR") or app_folder("documents", "Flexie Reports")
     os.makedirs(d, exist_ok=True)
     return d
 

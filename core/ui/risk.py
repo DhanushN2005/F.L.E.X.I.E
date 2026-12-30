@@ -27,6 +27,7 @@ RISKY = re.compile(
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*(?:in|out)|log(?:s|ging)?[\s-]*(?:in|out)|logins?|resend(?:s|ing)?|"
     r"discard|overwrite|replace\s+all|reset|factory|shut\s*down|restart|end\s+call|leave\s+(?:call|meeting)|"
+    r"clear(?:ing)?\s+(?:all\s+|browsing\s+)?(?:data|history|cache|cookies|now)|"
     r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
     re.I,
 )

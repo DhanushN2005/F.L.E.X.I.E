@@ -234,7 +234,8 @@ def check_api_keys(env: dict | None = None) -> Check:
         _load_env_file()
         env = os.environ
     present = [k for k in API_KEY_ENVS if (env.get(k) or "").strip()]
-    short = [k.replace("_API_KEY", "").title() for k in present]
+    more = {k: sum(1 for n in env if n.startswith(k + "_") and n[len(k) + 1:].isdigit() and (env.get(n) or "").strip()) for k in present}
+    short = [k.replace("_API_KEY", "").title() + (f" ({more[k] + 1} keys)" if more[k] else "") for k in present]
     if present:
         return Check("API keys", OK, f"{len(present)} present: {', '.join(short)}")
     return Check("API keys", WARN, "no cloud LLM key set (Ollama only)",

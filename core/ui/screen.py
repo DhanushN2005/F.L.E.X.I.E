@@ -32,6 +32,7 @@ class Frame:
     screen_h: int
     thumb: object                # grey thumbnail for the change gate
     t: float
+    grey: object = None          # the frame in grey, for "did the spot I click change?" (roi_changed)
 
     @property
     def scale(self) -> float:
@@ -133,12 +134,17 @@ def mask(img, private_pid: int | None = None):
     return img
 
 
-def grab(save: bool = True, private_pid: int | None = None) -> Frame:
+def grab(save: bool = True, private_pid: int | None = None, hide: list | None = None) -> Frame:
     """Take a frame of the primary screen. ``save`` writes the JPEG for a vision call; ``private_pid`` blacks out
-    every window but that app's (private mode)."""
+    every window but that app's (private mode); ``hide`` boxes (screen pixels, e.g. password fields) are blacked out."""
     import pyautogui
     from PIL import Image
     img = mask(pyautogui.screenshot(), private_pid)
+    if hide:
+        from PIL import ImageDraw
+        draw = ImageDraw.Draw(img)
+        for r in hide:
+            draw.rectangle(tuple(int(v) for v in r), fill=0)
     w, h = fit_size(img.width, img.height)
     small = img.resize((w, h), Image.Resampling.BILINEAR) if (w, h) != img.size else img
     path = ""
@@ -146,7 +152,29 @@ def grab(save: bool = True, private_pid: int | None = None) -> Frame:
         fd, path = tempfile.mkstemp(prefix="flexie_frame_", suffix=".jpg")
         os.close(fd)
         small.convert("RGB").save(path, format="JPEG", quality=JPEG_QUALITY)
-    return Frame(path, w, h, img.width, img.height, thumbnail(small), time.monotonic())
+    return Frame(path, w, h, img.width, img.height, thumbnail(small), time.monotonic(), small.convert("L"))
+
+
+ROI_RADIUS = 0.04            # of the frame width (Opendive frameDiff.ts: radius 40/1000)
+ROI_MEAN, ROI_PIXEL, ROI_SHARE = 20.0, 25, 0.35
+
+
+def roi_changed(before: Frame | None, after: Frame | None, x: float, y: float) -> bool | None:
+    """Did the area around (x, y) (frame pixels) change between two frames? Opendive refuses a click by coordinates
+    when the spot changed since the model saw it (mean grey difference >= 20, or >= 35% of its pixels changed).
+    None when either frame has no grey copy."""
+    a, b = getattr(before, "grey", None), getattr(after, "grey", None)
+    if a is None or b is None or a.size != b.size:
+        return None
+    from PIL import ImageChops, ImageStat
+    r = max(8, int(a.width * ROI_RADIUS))
+    box = (max(0, int(x) - r), max(0, int(y) - r), min(a.width, int(x) + r), min(a.height, int(y) + r))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return None
+    diff = ImageChops.difference(a.crop(box), b.crop(box))
+    mean = ImageStat.Stat(diff).mean[0]
+    share = ImageStat.Stat(diff.point(lambda p: 255 if p > ROI_PIXEL else 0)).mean[0] / 255.0
+    return mean >= ROI_MEAN or share >= ROI_SHARE
 
 
 def changed(before: Frame | None, after: Frame | None) -> bool | None:

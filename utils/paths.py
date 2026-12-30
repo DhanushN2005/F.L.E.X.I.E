@@ -18,4 +18,6 @@ def data_file(name: str) -> str:
     """Absolute path for a runtime data file; absolute inputs pass through unchanged."""
     if os.path.isabs(name):
         return name
-    return os.path.join(data_dir(), name)
+    base = data_dir()
+    os.makedirs(base, exist_ok=True)                # a FLEXIE_DATA_DIR that does not exist yet: SQLite would refuse to start
+    return os.path.join(base, name)

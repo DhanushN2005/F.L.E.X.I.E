@@ -364,6 +364,7 @@ def test_click_on_a_risky_control_asks(fake_window, monkeypatch):
 
 def test_agent_gets_the_screenshot_and_falls_back_when_vision_fails(fake_window, monkeypatch):
     from core.agent import loop
+    monkeypatch.setenv("FLEXIE_UI_SCREEN", "always")
     o = Orch()
     mode.start(o)
     o.ui_mode["frame"] = __import__("core.ui.screen", fromlist=["Frame"]).Frame("frame.jpg", 1280, 720, 1920, 1080,
@@ -494,9 +495,9 @@ def test_status_question_is_not_a_switch():
 
 # ───────────── interactive mode does the work on screen (live bug: it never did) ─────────────
 @pytest.mark.parametrize("text, intent", [
-    ("dhanush personal chrome open gmail", "gmail"), ("open gmail in this chrome", "chrome_profile"),
+    ("dhanush personal chrome open gmail", "gmail"), ("reply to the last mail from ravi", "mail_reply"),
     ("search who is dhanush nataraj in chrome", "browser_search"), ("open youtube.com", "browser_navigate"),
-    ("check my mail", "mail_check"), ("open notepad", "app_op"),
+    ("check my mail", "mail_check"), ("click the blue send button", "conversational"),
 ])
 def test_app_and_web_requests_go_on_screen(fake_window, text, intent):
     o = Orch()
@@ -551,8 +552,8 @@ def test_maybe_handle_runs_the_agent_on_screen(fake_window, monkeypatch):
     monkeypatch.setattr(agent, "run", lambda orch, cmd, **k: ran.append(cmd) or agent.AgentResult(True, "final"))
     o.speak = lambda *a, **k: None
     o.send_to_ui = lambda *a, **k: None
-    assert agent.maybe_handle(o, "open gmail in this chrome", "open gmail in this chrome", "chrome_profile", 0.96)
-    assert ran == ["open gmail in this chrome"]
+    assert agent.maybe_handle(o, "check my inbox for ravi", "check my inbox for ravi", "mail_check", 0.96)
+    assert ran == ["check my inbox for ravi"]
     assert agent.maybe_handle(o, "set volume to 40", "set volume to 40", "media", 0.99) is False   # own control
 
 
@@ -583,7 +584,7 @@ def test_ui_go_types_the_address_in_the_browser_in_front(fake_window, monkeypatc
     mode.start(o)
     pressed = []
     monkeypatch.setattr(pyautogui, "hotkey", lambda *k: pressed.append("+".join(k)))
-    monkeypatch.setattr(pyautogui, "write", lambda t, interval=0: pressed.append("type " + t))
+    monkeypatch.setattr(uia, "type_text", lambda t, interval=0: pressed.append("type " + t))
     monkeypatch.setattr(pyautogui, "press", lambda k: pressed.append(k))
     monkeypatch.setattr(mode.time, "sleep", lambda s: None)
     monkeypatch.setattr(mode, "_verify", lambda orch, text: text)
@@ -612,3 +613,48 @@ def test_rate_limited_step_waits_once_then_continues(fake_window, monkeypatch):
     o.ctx = types.SimpleNamespace(last_spoken="")
     o.send_to_ui = lambda *a, **k: None
     assert loop.run(o, "open gmail").status == "final"
+
+
+def test_screenshot_only_when_the_control_list_is_not_enough(fake_window, monkeypatch):
+    monkeypatch.delenv("FLEXIE_UI_SCREEN", raising=False)
+    o = Orch()
+    mode.start(o)
+    r = tool("ui_look").fn(o, {})                      # 4 usable controls (< MIN_CONTROLS): send the picture
+    assert "screenshot" in r.text and o.ui_mode["need_eyes"] is True
+    rich = Snapshot("Editor", "notepad.exe", 1, [el(i, "button", f"b{i}") for i in range(1, 20)])
+    monkeypatch.setattr(uia, "snapshot", lambda hwnd=None, cap=150: rich)
+    r = tool("ui_look").fn(o, {})
+    assert "screenshot" not in r.text and o.ui_mode["need_eyes"] is False and mode.frame_for_agent(o) == ""
+
+
+@pytest.mark.parametrize("text, intent", [("okay can you tell my ip", "ip_lookup"),
+                                          ("open gmail in adya account", "chrome_profile"),
+                                          ("whitelist my ip for db", "ip_whitelist")])
+def test_flexies_own_no_ai_handlers_stay_in_charge(fake_window, text, intent):
+    o = Orch()
+    mode.start(o)
+    assert not mode.on_screen(o, text, intent)
+
+
+@pytest.mark.parametrize("text, intent, conf", [("open notepad", "app_op", 1.0), ("tell me a joke", "conversational", 0.0),
+                                                ("set volume to 40", "volume", 0.97)])
+def test_known_commands_and_chat_never_reach_the_ai(fake_window, text, intent, conf):
+    o = Orch()
+    mode.start(o)
+    assert not mode.on_screen(o, text, intent, conf)
+
+
+@pytest.mark.parametrize("text, q", [("search for lofi music", "lofi music"), ("google who is dhanush nataraj",
+                                                                              "who is dhanush nataraj"),
+                                     ("look up weather in chennai", "weather in chennai")])
+def test_search_is_typed_into_the_browser_without_ai(fake_window, monkeypatch, text, q):
+    went = []
+    monkeypatch.setattr(mode, "_bring_browser", lambda: True)
+    monkeypatch.setattr(mode, "_go", lambda orch, a: went.append(a["url"]) or mode.ToolResult(True, "opened"))
+    o = Orch()
+    mode.start(o)
+    assert mode.instant(o, text) and "q=" + q.replace(" ", "+") in went[0]
+
+
+def test_search_my_files_is_not_a_google_search():
+    assert not mode._SEARCH.match("search my files for the report")

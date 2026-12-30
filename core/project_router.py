@@ -217,10 +217,20 @@ def fallback(text: str) -> dict:
     return {"action": "not_project", "agent": "any", "title": "", "what": "", "project": ""}
 
 
+# Requests another feature answers by itself: "resume build" is the build job that just asked for it, not OpenCode.
+OWN_FEATURE_INTENTS = frozenset({"job_resume", "fix_build", "resume_build", "ip_whitelist", "interactive_mode"})
+
+
 def route(orch, text: str) -> bool:
     """True when the command was handled here (started, asked, opened, reported); False = route it normally."""
     if not looks_like_project(text):
         return False
+    try:                                        # "build 3d rocket" is the 3D model maker, not an app to code
+        intent, conf = orch.router.route(text.strip().lower())[:2]
+        if conf >= 0.9 and (str(intent).startswith("model3d") or intent in OWN_FEATURE_INTENTS):
+            return False
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from core.handlers import coding_agent as cah
         if cah.has_pending(orch):

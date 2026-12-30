@@ -195,7 +195,8 @@ def test_voice_intent_patterns_are_specific():
 def test_router_sends_telegram_status_to_feature():
     from core import feature_registry as fr
     from core.router import IntentRouter
-    fr.register("telegram_bot", tg.handle, patterns=tg.PATTERNS)      # survive other tests resetting the registry
+    fr.register("telegram_bot", tg.handle, patterns=tg.PATTERNS, summary="Telegram channel", online=True,
+                example="telegram status")      # survive other tests resetting the registry
     assert IntentRouter().route("telegram status")[0] == "telegram_bot"
 
 

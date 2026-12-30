@@ -198,7 +198,8 @@ def test_snapshot_lists_everything_with_ids(tmp_path):
 # ------------------------------------------------------------------ wiring
 def test_orchestrator_is_wired_to_learning():
     from core.orchestrator import FlexieOrchestrator as Orchestrator
-    src = inspect.getsource(Orchestrator)
+    from core.orchestrator import UiMessages
+    src = inspect.getsource(Orchestrator) + inspect.getsource(UiMessages)
     for needle in ("lr.intercept(", "lr.observe(", "lr.route_hint(", "_push_learning", "GET_LEARNING", "DELETE_LEARNING:", "CLEAR_LEARNING", "SET_LEARNING:"):
         assert needle in src, needle
     from core import memory_facade, workflow_executor

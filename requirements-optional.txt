@@ -26,3 +26,8 @@ rdkit>=2024.3.1
 
 # GPU stats on the dashboard (NVIDIA only).
 nvidia-ml-py>=12.0.0
+
+# Echo cancelling: talk over Flexie while it speaks (FLEXIE_ECHO_CANCEL=1 with FLEXIE_VOICE_BARGE_IN=1)
+pywebrtc-audio>=0.2.0
+# Offline voice (FLEXIE_TTS=local); needs the two model files, see docs/OFFLINE_VOICE.md
+kokoro-onnx>=0.4.0

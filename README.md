@@ -5,7 +5,7 @@
 
 A **zero-config, Windows-native autonomous AI agent** with 30+ free plugins, self-awareness, persistent memory, hybrid agentic routing, browser automation, MCP server integration, specialist multi-agent delegation, REST/SSE API, browser extension, and autonomous dev-assistant build jobs — all running locally on Windows.
 
-**LLM Chain (local-first):** Ollama when available → Groq (main model, then its sibling models on a rate limit) → OpenAI → DeepSeek → Mistral → Gemini (`gemini-flash-latest`, falling back to `gemini-3.8-flash`) → Anthropic → DuckDuckGo fallback. Streaming, VAD, desktop control, self-correction, and cheap-first cascade routing included. Set `FLEXIE_LOCAL_FIRST=0` to skip the local attempt. A failure message is **never** treated as an answer: it is not cached, not written into generated files and not parsed as data (`core/llm_failure.py`). Questions that include a screenshot go only to vision-capable providers.
+**LLM Chain (local-first):** Ollama when available → Groq (main model, then its sibling models on a rate limit) → OpenAI → DeepSeek → Mistral → Gemini (tries its next model when one hangs) → Anthropic → DuckDuckGo fallback. Each provider can have **several API keys**: a busy or refused key hands over to the next one. Streaming, VAD, desktop control, self-correction, and cheap-first cascade routing included. Set `FLEXIE_LOCAL_FIRST=0` to skip the local attempt. A failure message is **never** treated as an answer: it is not cached, not written into generated files and not parsed as data (`core/llm_failure.py`). Questions that include a screenshot go only to vision-capable providers.
 
 **Voice:** Edge neural TTS (`en-GB-RyanNeural` default) with offline SAPI fallback, natural sentence-batched speech, and markdown/emoji-free spoken prose.
 
@@ -15,6 +15,9 @@ A **zero-config, Windows-native autonomous AI agent** with 30+ free plugins, sel
 - [Documentation](#documentation)
 - [What Flexie Is](#what-flexie-is)
 - [What's New (December 2026)](#whats-new-december-2026)
+- [Jobs of several steps](#jobs-of-several-steps)
+- [API keys and fallback](#api-keys-and-fallback)
+- [Two modes: normal and interactive](#two-modes-normal-and-interactive)
 - [Web Dashboard](#web-dashboard)
 - [3D Modelling and Molecules](#3d-modelling-and-molecules)
 - [Architecture Overview](#architecture-overview) (ASCII overview and Mermaid diagrams; full set in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md))
@@ -64,7 +67,7 @@ It listens to voice (VAD) or keyboard (the PyQt6 floating-orb HUD; the web dashb
 
 **Not a cloud SaaS** — data stays on your machine. External calls only to free LLM APIs (Groq, Gemini) and free public APIs (weather, news, Wikipedia).
 
-**About 4,000 tests across 148 test files** plus a 59-case agent eval and a 158-case routing eval — CI runs pytest and ruff (both blocking) on every push via `.github/workflows/ci.yml`. Tests that touch the build-job system are isolated to a temp folder (`tests/conftest.py`), so a test run no longer writes into your Downloads folder.
+**About 5,100 tests across 181 test files** plus a 59-case agent eval, a 187-case routing eval and a 200-command ladder — CI runs pytest and ruff (both blocking) on every push via `.github/workflows/ci.yml`. Tests that touch the build-job system are isolated to a temp folder (`tests/conftest.py`), so a test run no longer writes into your Downloads folder.
 
 ---
 
@@ -76,6 +79,10 @@ shapes, molecules from PubChem) runs on the keyword router alone. Chat, writing,
 
 | Area | What's new |
 |---|---|
+| **Jobs of several steps** | One task engine (`core/tasks/`) for "search two things, paste them in Notepad, make an HTML report, save it, close Notepad and open the report in Edge". One AI call makes the plan, code checks it, each step must prove it worked, and a broken job can be resumed. Also "at 6 pm ...", "when the download finishes ...", "but ask me first", and "save that task as ...". See [Jobs of several steps](#jobs-of-several-steps). |
+| **Several API keys** | `GROQ_API_KEY_2`, `GEMINI_API_KEY_2` ... or **Add another key** in the dashboard. See [API keys and fallback](#api-keys-and-fallback). |
+| **Local AI stands in** | When no online AI answers, an Ollama model on the graphics card plans the job and writes the text. |
+| **Offline voice** | Optional Kokoro voice and faster-whisper recognition, plus echo cancelling so Flexie does not hear itself ([docs/OFFLINE_VOICE.md](docs/OFFLINE_VOICE.md)). |
 | **Decision layer** | Keyword router first; an AI agent for what it can't read; the optional fine-tuned **Laya** model *votes* with the router (`FLEXIE_LAYA=off/shadow/on`) - it never decides alone on anything risky, and with it off Flexie behaves exactly as before. |
 | **Self-awareness** | "What can you do?", "do you have a calendar?", "how do you decide what to do?", "is Laya on?" are answered from Flexie's live command list and settings, so new features are known at once. |
 | **3D modelling** | "make a 3d model of a desk lamp": your AI designs it from parts, Flexie checks, builds, measures and lets the AI fix it once, then opens it in its own viewer. Edit it by voice ("make the fins red", "make it bigger", "undo that"). See [3D Modelling and Molecules](#3d-modelling-and-molecules). |
@@ -87,6 +94,48 @@ shapes, molecules from PubChem) runs on the keyword router alone. Chat, writing,
 | **Health and safety** | `python -m core.doctor` (or "run diagnostics"), an audit log of actions, SSRF guard, secret stripping, file policy, sandboxed commands, provider rate limits with automatic fallback, an encrypted key vault. |
 | **Voice** | Listens for commands while music plays; approve or cancel by voice; offline speech recognition with faster-whisper (`FLEXIE_STT=local`). |
 | **Other** | Delete commands understood in many more wordings (still confirmed), an MCP server so other AI tools can use Flexie's safe commands, popup hotkey **Ctrl+Alt+F**. |
+
+---
+
+## Jobs of several steps
+
+```
+search what photosynthesis is and who the nvidia ceo is, paste both in notepad, make an html report in downloads called test.html, close the notepad and open the report in edge
+rename every photo in downloads to holiday 1, holiday 2
+summarize notes.txt and save the summary as short.txt in downloads
+```
+
+- **Same file name:** same content is reused; "replace" keeps a backup of the old file; otherwise Flexie asks, and keeps both when nobody answers.
+- **Notepad** is closed without asking only when this job opened that page and it still holds exactly what Flexie pasted.
+- **Risky steps** (delete, send, shut down) still wait for your yes.
+- `FLEXIE_TASKS=off` turns the engine off; `shadow` only logs its plans.
+
+How far it gets (level 4: simple two-part jobs; level 6: jobs over many files), measured on a simulated desktop:
+
+| Level | No AI | Local 4B model only |
+|---|---|---|
+| 4 | 3 of 18 | 13 of 18 |
+| 6 | 1 of 12 | 7 of 12 |
+
+Long jobs can still fail or be misunderstood. Closing the real Windows 11 Notepad has not been tried outside the simulated desktop.
+
+---
+
+## API keys and fallback
+
+```bash
+python -m core.key_router add groq        # paste a key (it is not shown); the first one is GROQ_API_KEY
+python -m core.key_router list            # only the last characters are shown
+python -m core.key_router test            # one tiny request per key
+python -m core.key_router remove groq 2
+```
+
+Order in `ACTIVE_PROVIDER=auto`: every Groq key on the main model, Groq's other models, the next provider (`FLEXIE_AI_ORDER=groq,gemini,...`
+changes the order), then the local model. A rate-limited key rests as long as the provider asks, a refused key for an hour.
+Naming one provider in `ACTIVE_PROVIDER` uses only that one, with no switching.
+
+> **Keys of one account share one limit.** Groq counts per organization and Gemini per project, so a second key from the same
+> account adds no requests. Follow each provider's terms.
 
 ---
 
@@ -121,11 +170,21 @@ Settings: `FLEXIE_UI_SCREEN=off` (no screenshots, control lists only), `FLEXIE_U
 Examples in interactive mode: "click reload", "type laptops in the search box and press enter", "check the remember me
 box", "open the second google account" (Gmail `/u/1/`), "click the blue Compose button", "scroll down a bit".
 
+Instant commands (no AI call): copy, paste, cut, save, undo, redo, select all (not in a terminal); minimize / maximize /
+restore the window, snap left / right, show desktop; click, double click, right click at the mouse pointer; scroll, "a
+little more", "too far". Refresh, go back / forward, new / close / reopen tab and "find invoice" are instant only when a
+browser is in front; "find invoice on this page" works in any app except classic Outlook. "Undo" is the app's undo,
+"undo that" is Flexie's own.
+
+Routines and saved skills work on screen too while the mode is on ("create a routine called standup: open slack, click
+general"). A routine never asks: a step that can send, delete, close or pay is skipped, and it stops at the first step
+that fails. A skill asks first. Scheduled routines never use the screen.
+
 Calendar (both modes): "move my meeting with Ravi to 6 pm", "rename my 5 pm meeting to design review", "delete the
 dentist appointment" are read back and happen only after **"confirm change"** ("keep it" drops the change).
 
 Ideas and parts of the rules in `core/ui/` are adapted from [Freefall](https://github.com/walidboulanouar/freefall)
-(MIT licence).
+(MIT licence) and [OpenSkydive](https://github.com/wr-web/openskydive) (Apache-2.0).
 
 ## Web Dashboard
 
@@ -194,7 +253,7 @@ set by its two end points, and automatic repair of typical small-model JSON mist
 └──────────────┬──────────────────────────────────────────────────┘
                │
 ┌──────────────▼──────────────────────────────────────────────────┐
-│ HYBRID ROUTER + MODEL HUB (core/hybrid_router.py, model_hub.py) │
+│ HYBRID ROUTER (core/hybrid_router.py)                           │
 │  Simple → deterministic handler; complex (and/then, low conf.)  │
 │  → GoalPlanner (plans are sanitised, RunBudget-limited)         │
 └──────────────┬──────────────────────────────────────────────────┘
@@ -333,9 +392,9 @@ flowchart LR
     LF -->|yes| OL["Ollama"]
     LF -->|no| G1
     OL -->|empty or failed| G1
-    G1["Groq main model"] -->|429 / error| G2["Groq sibling models<br/>GROQ_FALLBACK_MODELS"]
+    G1["Groq main model<br/>(each saved key in turn)"] -->|429 / error| G2["Groq sibling models<br/>GROQ_FALLBACK_MODELS"]
     G2 --> OP["OpenAI / DeepSeek / Mistral"]
-    OP --> GM["Gemini<br/>gemini-flash-latest,<br/>then gemini-3.8-flash"]
+    OP --> GM["Gemini<br/>GEMINI_MODEL, then<br/>gemini-flash-lite-latest"]
     GM --> AN["Anthropic"]
     AN --> FB{"Image attached?"}
     FB -->|yes| VF["Say no vision model answered<br/>(OCR text fallback in the screen handler)"]
@@ -385,7 +444,9 @@ flowchart LR
 - `core/router.py` — TYPO_MAP (cached fuzzy fix, words of 5+ letters), NL_OVERRIDES, compiled triggers, `route()`
 - `core/self_model.py` — Flexie's live model of itself (see *Self-awareness*)
 - `core/llm_failure.py` — recognises provider-failure text so it is never used as an answer
-- `core/hybrid_router.py`, `core/model_hub.py` — simple/complex split, task-based provider choice
+- `core/tasks/` — jobs of several steps: plan, checks, run with proof, journal, triggers
+- `core/key_router.py` — several API keys per provider and the provider order
+- `core/hybrid_router.py` — simple/complex split
 - `core/goal_planner.py`, `core/dag_planner.py`, `core/workflow_executor.py`, `core/run_budget.py` — planning, execution, step/time/cycle budgets
 - `core/agent_executor.py`, `core/tool_registry.py`, `core/capabilities.py` — tool execution with tri-state verification, timeouts, capability policy (deny-by-default for undeclared capabilities)
 - `core/memory_manager.py`, `core/memory_facade.py`, `core/vector_store.py`, `core/context_memory.py` — memory
@@ -426,15 +487,15 @@ flowchart LR
 | **Desktop UI** | The PyQt6 HUD (`interface/ui.py`) starts with `python main.py`: a floating orb, a Ctrl+Alt+F spotlight popup, a tray icon, an API-keys dialog and an approval popup. The **web dashboard** at `http://localhost:8766/` (two modules: Home with live CPU/memory/disk/network, health, trends, activity and the assistant bar; Settings for API keys, routing, behaviour, modes and orb styles, applied live without a restart. The previous dashboard is at `/classic`) opens **only on request** ("open web ui", or the HUD's dashboard button) |
 | **Vision mode** | **Removed.** The 3D orb page (`#orb`) no longer exists; "open vision mode" now says so and points to "check my screen". The Qt floating orb and the dashboard are unchanged |
 | **Screen** | screenshot (says where it was saved), analyze/summarize screen through a vision model, OCR text fallback when no vision model answers |
-| **Model Hub** | Task-based provider choice, cheap-first cascade, `2.5s` provider request hedging (`HEDGE_DELAY`), circuit breaker with half-open recovery (Groq default `qwen/qwen3.8-27b`, fallback `openai/gpt-oss-120b` / `openai/gpt-oss-20b`) |
+| **Model routing** | Several keys per provider, task-based provider choice, cheap-first cascade, `2.5s` provider request hedging (`HEDGE_DELAY`), circuit breaker with half-open recovery (Groq default `qwen/qwen3.8-27b`, fallback `openai/gpt-oss-120b` / `openai/gpt-oss-20b`) |
 | **Telemetry & Evals** | Every LLM call recorded (tokens, cost, latency, failures) in `data/telemetry.db`; traces in `data/traces.db`; `/api/flexie/usage`; live & head-to-head benchmarks via `evals/live_compete.py` and `tests/test_full_scope_eval.py` |
 
 ---
 
 ## New in Phases 5–7
 
-### Phase 5 — Model Hub & Intelligent Routing
-- **Model Hub** (`core/brain.py`) — task-based LLM routing: code tasks → Groq code model, vision → Gemini, chat → cheap-first cascade.
+### Phase 5 — Intelligent Routing
+- **Model routing** (`core/brain.py`, `core/key_router.py`) — task-based LLM routing: code tasks → Groq code model, vision → Gemini, chat → cheap-first cascade.
 - **Cheap-first cascade** — attempts the cheapest capable model first; promotes to smarter model only on failure or low-confidence output.
 - **OpenAI Bridge** — drop-in OpenAI-compatible API (`POST /v1/chat/completions` on the REST server and the localhost bridge) for third-party tools to call Flexie's LLM chain.
 - **Task-based routing** — `CODING`, `VISION`, `RESEARCH`, `CONVERSATION` task types each select the optimal LLM.
@@ -685,7 +746,7 @@ tell me binary search code and save to downloads  # single code_gen, not split
 | Engine | Tech | Free? |
 |---|---|-------|
 | Voice | SpeechRecognition, Vosk, edge-tts (neural) + pygame, SAPI fallback, webrtcvad | Yes |
-| LLM | Groq (openai/gpt-oss-20b, then gpt-oss-120b / qwen3 siblings), OpenAI gpt-4o-mini, DeepSeek, Mistral, Gemini (`gemini-flash-latest`), Claude, Ollama, DDGS fallback | Free tiers vary |
+| LLM | Groq (qwen/qwen3.8-27b, then gpt-oss-120b / gpt-oss-20b), OpenAI gpt-4o-mini, DeepSeek, Mistral, Gemini (`gemini-flash-latest`), Claude, Ollama, DDGS fallback | Free tiers vary |
 | Browser | Playwright 1.52 chromium persistent `browser_session/` | Yes |
 | Files | FileManager, PathResolver | Yes |
 | Code | CodeSearchEngine, CodeGen, Research (DDG + LLM 618 words) | Yes |
@@ -1061,9 +1122,12 @@ python interface/api_server.py  # http://localhost:8768
 
 | Var | Default | Purpose |
 |---|---|---------|
-| `GROQ_API_KEY` | `""` | Groq `openai/gpt-oss-20b` (primary) |
-| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,qwen/qwen3.8-27b` | Tried in order when the main Groq model is rate-limited (limits are per model) |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | `""` / `gemini-flash-latest` | Gemini (vision + chat fallback). A retired model name falls back to `gemini-flash-latest` then `gemini-3.8-flash` |
+| `GROQ_API_KEY` | `""` | Groq `qwen/qwen3.8-27b` (primary) |
+| `GROQ_API_KEY_2` ... `_20` | `""` | More keys, used when the one before is busy or refused. The same works for every provider |
+| `FLEXIE_AI_ORDER` | `groq,openai,deepseek,mistral,gemini,anthropic` | Provider order for `ACTIVE_PROVIDER=auto` |
+| `FLEXIE_TASKS` | `on` | Task engine for jobs of several steps: `on`, `shadow`, `off` |
+| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,openai/gpt-oss-20b` | Tried in order when the main Groq model is rate-limited (limits are per model) |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | `""` / `gemini-flash-latest` | Gemini (vision + chat fallback). A retired or hanging model falls back to `gemini-flash-lite-latest`, `gemini-flash-latest`, then `gemini-3.8-flash` |
 | `OPENAI_API_KEY` etc. | `""` | OpenAI / DeepSeek / Mistral / Anthropic keys (each optional) |
 | `FLEXIE_LLM_REQUEST_TIMEOUT` | `7` s | Per-request provider timeout (Gemini is raised to ≥ 15 s) |
 | `FLEXIE_LOCAL_FIRST` | `1` | Try local Ollama before cloud providers |
@@ -1072,6 +1136,7 @@ python interface/api_server.py  # http://localhost:8768
 | `FLEXIE_OLLAMA_THREADS` | half the cores (min 2) | CPU threads for local generation, so a local answer never pins every core. `0` lets Ollama decide |
 | `FLEXIE_TRANSLATOR` | `off` | Local fine-tuned phrase-to-command model: `off`, `shadow` (log only; summary with `python -m evals.translator_shadow_report`), `on`, or `auto` (on when the model is installed in Ollama) |
 | `FLEXIE_VOICE_BARGE_IN` | off | Keep the mic open while Flexie speaks so "stop" / "cancel" / "be quiet" interrupt it. Without echo cancellation only short stop phrases are accepted during speech; headphones work best |
+| `FLEXIE_ECHO_CANCEL` | off | Take Flexie's own voice out of the microphone (needs `pywebrtc-audio`). Check it with `python -m tools.echo_test` |
 | `FLEXIE_CODING_AGENT_ENABLED` | `1` | Master switch for delegating to Claude Code / Antigravity and for the build gate (see "External Coding Agents") |
 | `FLEXIE_CODING_AGENT_AUTONOMY` | `workspace` | `full` (exact word) lets the agent skip its permission prompts. Operator-only: not settable from voice or the settings API |
 | `FLEXIE_CODING_AGENT_TIMEOUT` / `_BUDGET_USD` / `_ROOT` / `_OPEN_RESULTS` | `900` s / `2.0` / `workspace/agent_projects` / `1` | Hard time limit per run, Claude Code spend cap, where projects are created, open results when done |
@@ -1107,7 +1172,7 @@ flexie_v2/
 │   ├── controller.py            safety front door (SafetyGuard, DangerGate, approvals)
 │   ├── orchestrator.py          threads, command log, self model, handle_command, run
 │   ├── router.py                TYPO_MAP, NL_OVERRIDES (197), triggers (96 intents)
-│   ├── hybrid_router.py / model_hub.py / adaptive_router.py
+│   ├── hybrid_router.py / adaptive_router.py
 │   ├── brain.py                 provider chain, cache, circuit breaker, streaming, maintenance
 │   ├── llm_providers.py / llm_failure.py / inference/ (Ollama etc.)
 │   ├── self_model.py            live self-awareness answers + CommandLog
@@ -1132,7 +1197,7 @@ flexie_v2/
 ├── utils/                       config, paths, lazy, path_jail, name_index, sqlite_util, udp_auth, installer, preflight, voice_parse, helpers
 ├── recovery/analyzer.py         failure diagnosis for workflow steps (shared instance)
 ├── verification/                step validators (capability / semantic / strict) used by WorkflowExecutor.verify_step
-├── tests/                       72 files, 2,119 tests (conftest.py isolates build output)
+├── tests/                       181 files, about 5,100 tests (conftest.py isolates build output)
 ├── data/                        runtime: telemetry.db, traces.db, memory_structured.db, persona/ (git-ignored where personal)
 ├── workspace/                   job state (git-ignored)
 └── .github/workflows/ci.yml     ruff + pytest (coverage floor) + routing and agent eval gates
@@ -1145,16 +1210,20 @@ flexie_v2/
 ```bash
 # Full suite (about 4 minutes on Windows: the slowest tests spawn real git/npm processes)
 python -m pytest tests -p no:warnings
-# about 4,000 tests; a few timing-sensitive ones can flake on a busy machine
+# about 5,100 tests; a few timing-sensitive ones can flake on a busy machine
 
 # Lint (CI blocks on it)
 python -m ruff check .
 
-# Routing eval (158 commands; default gate 0.9, an empty task file fails)
+# Routing eval (187 commands; default gate 0.9, an empty task file fails)
 python -m evals.run
 
 # Agent eval (59 deterministic cases: budgets, permissions, planning, specialists, taint, usage, wording)
 python -m evals.agent_run
+
+# Command ladder: 200 commands, easy to very hard, in a sandbox copy (--live uses your AI allowance)
+python -m evals.ladder_run
+python -m evals.ladder_run --local http://127.0.0.1:11434   # only the local model
 
 # Deterministic benchmark (no model, no network) -> evals/results/bench-*.json/.md
 python -m evals.bench
@@ -1216,12 +1285,14 @@ These tests use fakes: they do not exercise live models, voice, the extension, a
 
 - Windows 10/11 only (`pycaw`, `comtypes`, `os.startfile`) — Linux/Mac not supported yet.
 - Needs mic permission; `pyaudio` optional but `SpeechRecognition` needs it.
-- Groq free-tier rate limits — Flexie tries Groq's sibling models, then the next provider; if every provider fails it says so (it does not invent an answer).
+- Groq free-tier rate limits — Flexie tries your other Groq keys, Groq's sibling models, then the next provider; if every provider fails it says so (it does not invent an answer).
 - Only Gemini can look at images. If Gemini is overloaded or the key is missing, "describe my screen" falls back to reading the text on screen (needs Tesseract).
 - Not exercised in a real browser or by eye: the dashboard's approval and API-keys dialogs, the Qt HUD's Ctrl+Alt+F hotkey and tray menu, what the Qt floating orb looks like, and camera hand tracking. What was run live: `python main.py` shows a 300x300 Qt tool window and opens no browser or bridge until asked, "open web ui" brings the dashboard up in about 2 s, "exit" leaves no process or port open, and no Chromium is started at launch. Also run: the dashboard page and all static files over HTTP, the WebSocket authenticating from the dashboard origin with a command round-trip, the settings message (masked hints), and jsdom checks of the modals. Hand gestures also need internet access to `cdn.jsdelivr.net` and `storage.googleapis.com`.
-- Speech recognition depends on Google ASR; without Vosk/ffmpeg there is no offline fallback, and misheard commands are a known weak point.
+- Speech recognition uses Google ASR online; offline it needs faster-whisper (optional) or Vosk, and misheard commands are a known weak point.
 - The first command after launch can wait a few seconds while the vector store and model clients finish starting in the background.
 - Nothing in this repository has been tested against live voice input, a real model session, the browser extension, a real IMAP server, Docker or MCP servers in an automated way; those paths are covered by fakes only.
+- Echo cancelling was tested with simulated echo, not yet with a real speaker and microphone.
+- The local model stands in only when Ollama really uses the graphics card, and long jobs then take minutes.
 - Vosk model `~/.cache/vosk/vosk-model-small-en-us-0.15` needed for offline STT.
 - Playwright `browser_session/` persistent cookies stored on disk.
 - VectorStore degrades to `[]` if `chromadb` not installed (`core/vector_store.py:44`).
@@ -1264,4 +1335,4 @@ relicense, or move the HUD to a permissively licensed toolkit).
 
 ---
 
-*Flexie 2.0 — Built for Dhanush. 2,119 tests. Voice → Controller (safety) → Router → Hybrid → ModelHub → Planner → DAG → Specialist → Jobs → MCP → Verify → Memory → Stream → API → Extension → Self-model.*
+*Flexie 2.0 — Built for Dhanush. About 5,100 tests. Voice → Controller (safety) → Router → Task engine → Planner → DAG → Specialist → Jobs → MCP → Verify → Memory → Stream → API → Extension → Self-model.*

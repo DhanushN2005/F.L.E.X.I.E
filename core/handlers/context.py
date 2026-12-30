@@ -1,9 +1,82 @@
-import logging
 import os
 import re
 import time
 
 from engines.system import SystemCtrl
+
+# Pasting into one of these runs the text line by line instead of writing it.
+_COMMAND_WINDOWS = {"cmd", "powershell", "pwsh", "windowsterminal", "wt", "conhost", "openconsole", "mintty", "bash", "wsl",
+                    "alacritty", "wezterm-gui", "putty", "regedit", "taskmgr"}
+
+
+def _paste_target() -> tuple[str, bool]:
+    """(program in front, it is Flexie's own window). Brings the window behind Flexie's panel to the front first."""
+    from core.ui import mode, uia
+    uia.front_target()
+    return mode._front_program()[1].lower().removesuffix(".exe"), uia.own_window_in_front()
+
+
+def _focus_editor(orch):
+    """Bring the user's open document (or an editor) to the front; otherwise the window in front stays."""
+    try:
+        import pygetwindow as gw
+        wins = []
+        doc = orch.ctx.active_document
+        if doc:
+            wins = gw.getWindowsWithTitle(os.path.basename(doc))
+        for title in ("Notepad", "Document", "txt", "Editor"):
+            wins = wins or gw.getWindowsWithTitle(title)
+        if wins:
+            wins[0].activate()
+            time.sleep(0.4)
+    except Exception as fe:  # noqa: BLE001
+        orch.logger.warning(f"Editor focus failure: {fe}")
+
+
+def paste_text(orch, text: str, done: str, new_lines: int = 0) -> bool:
+    """Paste ``text`` into the window in front and say so, or say why it was not pasted. It is on the clipboard either way."""
+    import pyautogui
+    import pyperclip
+    clip_ok = False
+    for attempt in range(3):
+        try:
+            pyperclip.copy(text)
+            time.sleep(0.2)
+            if pyperclip.paste() == text:
+                clip_ok = True
+                break
+        except Exception as ce:  # noqa: BLE001
+            orch.logger.warning(f"Clipboard copy attempt {attempt} failed: {ce}")
+            time.sleep(0.1)
+    try:
+        program, own = _paste_target()
+    except Exception as e:  # noqa: BLE001
+        orch.logger.warning(f"Could not tell which window is in front: {e}")
+        program, own = "", True
+    if own or program in _COMMAND_WINDOWS:
+        why = "I couldn't find a document to paste into" if own else f"I don't paste into {program}, it could run the text"
+        orch.speak(f"{why}. " + ("It's on your clipboard: click where you want it and press Ctrl V." if clip_ok else
+                                 "Open your document and ask me again."))
+        return False
+    try:
+        for _ in range(new_lines):
+            pyautogui.press("enter")
+        if clip_ok:
+            pyautogui.hotkey("ctrl", "v")
+            time.sleep(0.3)
+            orch.speak(done)
+            return True
+        orch.logger.warning("Clipboard verification failed completely. Reverting to physical typing fallback.")
+        orch.speak("Clipboard paste failed. Typing response out for you.")
+        pyautogui.typewrite(text[:500])
+        if len(text) > 500:
+            pyautogui.typewrite("\n[Text truncated due to length limits]")
+        orch.speak("Completed typing fallback.")
+        return True
+    except Exception as e:  # noqa: BLE001  e.g. the mouse is in the corner (pyautogui's emergency stop)
+        orch.logger.warning(f"Paste failed: {type(e).__name__}: {e}")
+        orch.speak("I couldn't paste that." + (" It's on your clipboard: press Ctrl V where you want it." if clip_ok else ""))
+        return False
 
 
 def handle_paste_context_response(orch):
@@ -14,60 +87,8 @@ def handle_paste_context_response(orch):
 
     orch.speak("Pasting the answer.")
 
-    # 1. Verified Editor Focus
-    try:
-        import pygetwindow as gw
-        active_win = gw.getActiveWindow()
-
-        target_win = None
-        active_doc_name = orch.ctx.active_document
-        if active_doc_name:
-            base_doc_name = os.path.basename(active_doc_name)
-            wins = gw.getWindowsWithTitle(base_doc_name)
-            if wins:
-                target_win = wins[0]
-
-        if not target_win:
-            wins = gw.getWindowsWithTitle("Notepad") or gw.getWindowsWithTitle("Document") or gw.getWindowsWithTitle("txt") or gw.getWindowsWithTitle("Editor")
-            if wins:
-                target_win = wins[0]
-
-        if target_win:
-            target_win.activate()
-            time.sleep(0.4)
-        elif active_win:
-            active_win.activate()
-            time.sleep(0.3)
-    except Exception as fe:
-        orch.logger.warning(f"Editor focus failure: {fe}")
-
-    # 2. Clipboard Validation Loop
-    import pyautogui
-    import pyperclip
-
-    clip_ok = False
-    for attempt in range(3):
-        try:
-            pyperclip.copy(response_text)
-            time.sleep(0.2)
-            if pyperclip.paste() == response_text:
-                clip_ok = True
-                break
-        except Exception as ce:
-            orch.logger.warning(f"Clipboard copy attempt {attempt} failed: {ce}")
-            time.sleep(0.1)
-
-    if clip_ok:
-        pyautogui.hotkey('ctrl', 'v')
-        time.sleep(0.3)
-        orch.speak("Pasted successfully.")
-    else:
-        orch.logger.warning("Clipboard verification failed completely. Reverting to physical typing fallback.")
-        orch.speak("Clipboard paste failed. Typing response out for you.")
-        pyautogui.typewrite(response_text[:500])
-        if len(response_text) > 500:
-            pyautogui.typewrite("\n[Text truncated due to length limits]")
-        orch.speak("Completed typing fallback.")
+    _focus_editor(orch)
+    paste_text(orch, response_text, "Pasted successfully.")
     return True
 
 
@@ -97,60 +118,8 @@ def handle_write_context_query(orch, cmd):
     if "```" in content:
         content = content.replace("```", "")
 
-    # 1. Verified Editor Focus
-    try:
-        import pygetwindow as gw
-        active_win = gw.getActiveWindow()
-
-        target_win = None
-        active_doc_name = orch.ctx.active_document
-        if active_doc_name:
-            base_doc_name = os.path.basename(active_doc_name)
-            wins = gw.getWindowsWithTitle(base_doc_name)
-            if wins:
-                target_win = wins[0]
-
-        if not target_win:
-            wins = gw.getWindowsWithTitle("Notepad") or gw.getWindowsWithTitle("Document") or gw.getWindowsWithTitle("txt") or gw.getWindowsWithTitle("Editor")
-            if wins:
-                target_win = wins[0]
-
-        if target_win:
-            target_win.activate()
-            time.sleep(0.4)
-        elif active_win:
-            active_win.activate()
-            time.sleep(0.3)
-    except Exception as fe:
-        orch.logger.warning(f"Editor focus failure in write_context_query: {fe}")
-
-    # 2. Clipboard Validation Loop
-    import pyautogui
-    import pyperclip
-
-    clip_ok = False
-    for attempt in range(3):
-        try:
-            pyperclip.copy(content)
-            time.sleep(0.2)
-            if pyperclip.paste() == content:
-                clip_ok = True
-                break
-        except Exception as ce:
-            orch.logger.warning(f"Clipboard copy attempt {attempt} failed: {ce}")
-            time.sleep(0.1)
-
-    if clip_ok:
-        pyautogui.hotkey('ctrl', 'v')
-        time.sleep(0.3)
-        orch.speak("Pasted context research successfully.")
-    else:
-        orch.logger.warning("Clipboard verification failed completely. Reverting to physical typing fallback.")
-        orch.speak("Clipboard paste failed. Typing response out for you.")
-        pyautogui.typewrite(content[:500])
-        if len(content) > 500:
-            pyautogui.typewrite("\n[Text truncated due to length limits]")
-        orch.speak("Completed typing fallback.")
+    _focus_editor(orch)
+    paste_text(orch, content, "Pasted context research successfully.")
 
     orch.ctx.update(last_response=content, query=query)
     return True
@@ -172,39 +141,8 @@ def handle_continue_context_query(orch, cmd):
     if "```" in content:
         content = content.replace("```", "")
 
-    # Bring Notepad / Editor / App to focus
-    try:
-        import pygetwindow as gw
-        wins = gw.getWindowsWithTitle("Notepad") or gw.getWindowsWithTitle("Document") or gw.getWindowsWithTitle("txt")
-        if wins:
-            wins[0].activate()
-            time.sleep(0.3)
-    except Exception as _e:
-        logging.debug("[core/handlers/context.py:181] Swallowed exception: %s: %s", type(_e).__name__, _e)
-        pass
-
-    # Verify clipboard and paste content
-    import pyautogui
-    import pyperclip
-
-    # Append enter first to move to next line
-    pyautogui.press('enter')
-    pyautogui.press('enter')
-    time.sleep(0.1)
-
-    pyperclip.copy(content)
-    time.sleep(0.3)
-
-    # Verify clipboard copy
-    if pyperclip.paste() == content:
-        pyautogui.hotkey('ctrl', 'v')
-        orch.speak("Appended continuation points to your document.")
-    else:
-        orch.logger.warning("Clipboard verification failed. Retrying copy...")
-        pyperclip.copy(content)
-        time.sleep(0.2)
-        pyautogui.hotkey('ctrl', 'v')
-        orch.speak("Appended continuation points.")
+    _focus_editor(orch)
+    paste_text(orch, content, "Appended continuation points to your document.", new_lines=2)
 
     orch.ctx.update(last_response=last_resp + "\n\n" + content, query=query)
     return True

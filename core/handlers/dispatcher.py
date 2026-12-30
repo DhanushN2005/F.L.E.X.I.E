@@ -74,9 +74,44 @@ from core.handlers.vision import handle_camera_capture, handle_vision
 from core.handlers.weather import handle_weather
 from core.handlers.wiki import handle_wiki
 from core.jobs.handler import handle_job_intent
+from core.router import is_volume_command
 from utils.config import Config
 
-SNAP_KEYWORDS = ["snap ", "maximize", "minimize", "split screen", "put notepad", "put chrome", "put edge", "move notepad", "move chrome", "move edge"]
+# "snap chrome left", "please minimize the window", "make the window maximize": a window command from its first words or
+# its last one. "how do I minimize costs" is not one.
+_SNAP = re.compile(r"^(?!.*\b(?:costs?|expenses?|profits?|risks?|loss(?:es)?|waste|errors?|function|spending|time)\b)"
+                   r"\s*(?:(?:hey\s+)?flexi\w*[, ]+)?(?:please\s+)?(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?"
+                   r"(?:snap\s|maximi[sz]e\b|minimi[sz]e\b|split\s+(?:the\s+)?screen\b|(?:put|move)\s+(?:the\s+)?(?:notepad|chrome|edge)\b)"
+                   r"|^\s*(?:make\s+)?(?:(?:the|this|my)\s+)?(?:window|notepad|chrome|edge|spotify|vscode|calculator|word|it)\s+"
+                   r"(?:maximi[sz]e|minimi[sz]e)d?\s*[.!]*$", re.I)
+# What the router (or the model) calls a window command; every other intent has its own meaning ("snap a photo").
+_SNAP_INTENTS = {"", "conversational", "app_op", "media", "youtube", "browser_control", "browser_navigate", "browser_tab", "status",
+                 "social"}
+_STOP_WORDS = re.compile(r"\b(?:stop|end|exit|off|disable|quit|leave|finish)\b", re.I)
+_YOUTUBE_HOME = re.compile(r"\s*(?:open|launch|go\s+to|start)\s+(?:youtube|yt)\s*[.!]*\s*", re.I)
+_BRIGHTNESS = re.compile(r"^(?!.*\b(?:photo|image|picture|video|star|stars|sun|css|python|function)\b)"
+                         r"(?!.*\bwhat\s+does\b).*\bbrightness\b", re.I)
+
+
+def _run_macro(orch, c, silent):
+    """'run macro morning' / 'start coding mode': run that macro or routine. A plain mode name still switches the mode."""
+    from core.features import routines
+    text = re.sub(r"^\s*(?:(?:hey\s+)?flexi\w*[, ]+)?(?:please\s+)?", "", c or "", flags=re.I).strip(" .!?")
+    asked = re.match(r"(?:run|start|activate|play|execute|launch)\s+(?:the\s+|my\s+)?macro\b\s*(?:called\s+|named\s+)?(?P<name>.*)$",
+                     text, re.I)
+    known = routines.all_routines(orch)
+    name = asked.group("name") if asked else text
+    for cand in (name, re.sub(r"^(?:run|begin|enter|activate|start)\s+", "", name, flags=re.I), f"start {name}",
+                 re.sub(r"^(?:begin|enter|activate)\s+coding.*$", "start coding mode", name, flags=re.I)):
+        key = routines._norm(cand)
+        if key and key in known:
+            return routines.handle_run(orch, f"run routine {key}")
+    if not asked and re.search(r"\bmode\b", text, re.I):
+        return handle_mode(orch, c, silent)
+    listing = ", ".join(sorted(known)) or "none yet"
+    orch.speak((f"I don't have a macro called '{name}'. " if name else "Which macro? ") + f"You have: {listing}. "
+               "To make one, say 'create a routine called morning: open chrome, play lofi music'.")
+    return True
 
 
 SOCIAL_RESPONSES = {
@@ -204,31 +239,36 @@ def handle_conversational(orch, c):
             ctx_parts.append(f"Recently fetched emails: {brief_mails}")
         if ctx_parts:
             sys_p += "\n\n[Recent Session Context]:\n" + "\n".join(ctx_parts)
-    except Exception:
-        pass
+    except Exception as _e:  # noqa: BLE001
+        logging.debug("[dispatcher] session context skipped: %s: %s", type(_e).__name__, _e)
     max_tokens = modes.max_tokens_for(orch.current_mode)
     history = _conversation_history(orch, c)
     chunks = []
     buffer = ""
     flush_count = 0
-    for chunk in orch.brain.ask_stream(
-        c,
-        system_override=sys_p,
-        use_rag=False,
-        max_tokens=max_tokens,
-        history=history,
-    ):
-        chunks.append(chunk)
-        buffer += chunk
-        orch.send_to_ui("PARTIAL", buffer)
-        flush_count += 1
-        m = re.search(r'[.!?](\s+|$)', buffer)
-        if m and (len(buffer[:m.end()].strip().split()) >= 3 or flush_count >= 6):
-            sentence = buffer[:m.end()].strip()
-            if sentence:
-                orch.speak(sentence, record_chat=False)
-            buffer = buffer[m.end():]
-            flush_count = 0
+    broke_off = False
+    try:
+        for chunk in orch.brain.ask_stream(
+            c,
+            system_override=sys_p,
+            use_rag=False,
+            max_tokens=max_tokens,
+            history=history,
+        ):
+            chunks.append(chunk)
+            buffer += chunk
+            orch.send_to_ui("PARTIAL", buffer)
+            flush_count += 1
+            m = re.search(r'[.!?](\s+|$)', buffer)
+            if m and (len(buffer[:m.end()].strip().split()) >= 3 or flush_count >= 6):
+                sentence = buffer[:m.end()].strip()
+                if sentence:
+                    orch.speak(sentence, record_chat=False)
+                buffer = buffer[m.end():]
+                flush_count = 0
+    except Exception as e:  # noqa: BLE001  the connection dropped: keep what arrived and say so
+        logging.warning("[dispatcher] the answer broke off: %s: %s", type(e).__name__, e)
+        broke_off = True
     response = "".join(chunks)
     if not response.strip():
         # Every provider failed or returned nothing: never answer with silence.
@@ -237,6 +277,9 @@ def handle_conversational(orch, c):
         return True
     if buffer.strip():
         orch.speak(buffer.strip(), record_chat=False)
+    if broke_off:
+        orch.speak("Sorry, the connection to my language model dropped, so that answer is incomplete. Ask me again if you "
+                   "need the rest.", record_chat=False)
     if orch.current_mode == "hacker" and orch._parse_tool_call(response):
         _record_conversation_response(orch, response)
         return True
@@ -257,12 +300,17 @@ def dispatch_intent(orch, intent, c, silent):
     try:
         if intent in ("artifact_open", "artifact_run", "artifact_edit", "artifact_extend"):
             return handle_artifact_command(orch, f"{intent}:{c}")
+        if intent in ("browser_navigate", "youtube") and _YOUTUBE_HOME.fullmatch(c):
+            from utils.helpers import open_url_in_chrome
+            open_url_in_chrome("https://www.youtube.com")
+            orch.speak("Opening YouTube.")
+            return True
         # --- PHASE 1 & 3: Capability Registry & Agent Delegation ---
         if handle_capability_delegation(orch, intent, c, silent):
             return True
 
         # Snap/maximize/minimize keywords take priority over intent-specific handlers
-        if any(x in c for x in SNAP_KEYWORDS):
+        if intent in _SNAP_INTENTS and _SNAP.search(c):
             return handle_snap(orch, c)
 
         if intent == "undo":
@@ -351,17 +399,9 @@ def dispatch_intent(orch, intent, c, silent):
             return handle_mail(orch, intent, c)
         if intent == "power":
             return handle_power(orch, c)
-        if intent == "browser_navigate" or (
-            intent == "youtube"
-            and c in ("open youtube", "launch youtube", "go to youtube", "start youtube", "open yt")
-        ):
-            from utils.helpers import open_url_in_chrome
-            open_url_in_chrome("https://www.youtube.com")
-            orch.speak("Opening YouTube.")
-            return True
-        if "volume" in c or any(x in c for x in ["mute", "unmute"]) or (intent == "media" and any(x in c for x in ["louder", "quieter", "sound"])):
+        if is_volume_command(c) or (intent == "media" and any(x in c for x in ["louder", "quieter", "sound"])):
             return handle_volume(orch, c, silent)
-        if "brightness" in c or (intent == "media" and any(x in c for x in ["dim", "bright", "darker"])):
+        if _BRIGHTNESS.search(c) or (intent == "media" and any(x in c for x in ["dim", "bright", "darker"])):
             return handle_brightness(orch, c, silent)
         if intent == "play_youtube":
             return handle_play_youtube(orch, c)
@@ -468,9 +508,9 @@ def dispatch_intent(orch, intent, c, silent):
         if intent in ("memory", "memory_search", "take_note"):
             return handle_memory(orch, c)
         if intent == "voice_macro":
-            return handle_mode(orch, c, silent)
+            return _run_macro(orch, c, silent)
         if intent == "meeting_mode":
-            is_stop = any(w in c for w in ("stop", "end", "exit", "off", "disable"))
+            is_stop = bool(_STOP_WORDS.search(c))
             orch.current_mode = getattr(Config, "DEFAULT_MODE", "professional") if is_stop else "meeting"
             orch.send_to_ui("MODE", orch.current_mode)
             if is_stop:
@@ -487,7 +527,7 @@ def dispatch_intent(orch, intent, c, silent):
                 orch.speak("Meeting mode enabled. Taking notes silently.")
             return True
         if intent == "dictation_mode":
-            is_stop = any(w in c for w in ("stop", "end", "exit", "off", "disable"))
+            is_stop = bool(_STOP_WORDS.search(c))
             orch.dictation_active = not is_stop
             orch.send_to_ui("STATE", "LISTENING" if is_stop else "DICTATION")
             orch.speak("Dictation mode stopped." if is_stop else "Dictation mode enabled. Speak to type into the active window.")

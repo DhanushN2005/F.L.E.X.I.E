@@ -26,6 +26,7 @@ from core.dag_planner import DAGPlanner
 from core.execution_graph import ExecutionGraph
 from core.handlers import dispatch_intent, handle_context_command
 from core.interrupts import InterruptibleQueue, classify_interrupt, is_action_thread
+from core.orchestrator_ui import UiMessages
 from core.router import IntentRouter
 from core.safety import contains_restricted
 from core.task_classifier import TaskClassifier, TaskType
@@ -91,11 +92,11 @@ _DAG_COMMAND = re.compile(r"^([A-Za-z][A-Za-z0-9_]+):(?!//|\\)(\S.*)$")
 def _warm_agent_schemas() -> None:
     try:
         import core.agent.schemas  # noqa: F401
-    except Exception:  # noqa: BLE001 - warming is an optimisation only
-        pass
+    except Exception as _e:  # noqa: BLE001 - warming is an optimisation only
+        logging.debug("[orchestrator] _warm_agent_schemas: skipped: %s: %s", type(_e).__name__, _e)
 
 
-class FlexieOrchestrator:
+class FlexieOrchestrator(UiMessages):
     def __init__(self):
         import pythoncom
         pythoncom.CoInitialize()
@@ -140,8 +141,8 @@ class FlexieOrchestrator:
             try:
                 from core.handlers.dev import prewarm_briefing
                 prewarm_briefing(self)
-            except Exception:
-                pass
+            except Exception as _e:
+                logging.debug("[orchestrator] _prewarm: skipped: %s: %s", type(_e).__name__, _e)
         threading.Thread(target=_prewarm, daemon=True, name="briefing-prewarm").start()
         self.auto_save_enabled = False
         # Modular Safety Layers
@@ -167,8 +168,8 @@ class FlexieOrchestrator:
             from core.agent import translator as _tr
             if _tr.mode() in ("on", "shadow"):
                 _tr.warm_up_async()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[orchestrator] _prewarm: skipped: %s: %s", type(_e).__name__, _e)
         self.trace_collector = TraceCollector()
         self.workflow = WorkflowExecutor(self)
         # LRU route cache: skips regex+LLM routing for recently-seen commands.
@@ -192,8 +193,8 @@ class FlexieOrchestrator:
         self.voice_muted = os.environ.get("FLEXIE_VOICE_MUTED", "").strip().lower() in ("1", "true", "yes", "on")
         try:
             self.voice.muted = self.voice_muted
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[orchestrator] _prewarm: skipped: %s: %s", type(_e).__name__, _e)
 
         # FIX 11: Per-action timeout map. Used by _blocking_execute to enforce
         # action-specific deadlines rather than relying solely on the global watchdog.
@@ -363,8 +364,8 @@ class FlexieOrchestrator:
         try:
             from core import coding_profile
             coding_profile.set_store(self.preferences)     # every coding path reads the same live store
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[orchestrator] _on_approval_event: skipped: %s: %s", type(_e).__name__, _e)
         from core.self_model import CommandLog, SelfModel
         self.command_log = CommandLog()
         from core.conversation_state import ConversationState
@@ -935,6 +936,21 @@ class FlexieOrchestrator:
             if _whole in WHOLE_SENTENCE_INTENTS and _wconf >= EXACT_CONFIDENCE:
                 # "build a 3d house with stairs and a red roof" is one 3D request, not two commands
                 is_simple, parsed_steps = False, [cmd]
+            elif not is_subcommand:
+                try:
+                    from core.ui import mode as _ui_mode
+                    if _ui_mode.active(self):
+                        # Interactive mode: the on-screen agent plans the steps itself, on the real screen. Splitting
+                        # here sent "type aishwaria" etc. to Flexie's command router and nothing happened on screen.
+                        is_simple, parsed_steps = False, [cmd]
+                except Exception as _e:  # noqa: BLE001
+                    logging.debug("[orchestrator] feedback: skipped: %s: %s", type(_e).__name__, _e)
+
+        if is_simple:
+            parsed_steps = self._real_steps(cmd, parsed_steps)
+            is_simple = len(parsed_steps) > 1
+            if is_simple and not is_subcommand and depth == 0 and self._needs_a_plan(parsed_steps):
+                is_simple, parsed_steps = False, [cmd]          # the parts are linked or loosely worded: core/tasks plans the whole
 
         if not is_subcommand and classification == ClassificationType.DETERMINISTIC and is_simple:
             # Fast-path: Check if all subcommands are already explicit Tier-1 commands
@@ -947,7 +963,7 @@ class FlexieOrchestrator:
 
             if all_high_confidence:
                 self.logger.info("[PLANNER] All subcommands are Tier-1. Bypassing semantic planner for fast execution.")
-            elif is_online():
+            elif is_online() and not self._one_planner(source):
                 # Try to route compound command semantically first if online and ambiguous
                 try:
                     self.send_to_ui("STATE", "THINKING")
@@ -987,13 +1003,8 @@ class FlexieOrchestrator:
                         if "```" in content:
                             content = content.replace("```", "")
 
-                        # Copy content to clipboard and perform physical paste (Ctrl+V) using pyautogui
-                        import pyautogui
-                        import pyperclip
-                        pyperclip.copy(content)
-                        time.sleep(0.3)
-                        pyautogui.hotkey('ctrl', 'v')
-                        self.speak("Pasted research contents successfully.")
+                        from core.handlers.context import paste_text
+                        paste_text(self, content, "Pasted research contents successfully.")
                         self._shared_subcommand_context["chain_result"] = content
                         continue
 
@@ -1081,6 +1092,12 @@ class FlexieOrchestrator:
         # SQLite + vector writes never block the routing hot path (Fix #4).
         threading.Thread(target=self._async_memory_write, args=(c,), daemon=True).start()
 
+        if not is_subcommand and depth == 0 and source == "user":
+            from core.tasks import triggers
+            _tid = triggers.by_phrase(c)                        # "when I say standup, ..."
+            if _tid is not None:
+                return triggers.run_saved(self, _tid)
+
         # Project requests ("build an app like zomato with open code", "open the project", "how is opencode doing"):
         # the LLM decides what is meant and names the project; keyword rules mixed these up.
         if not is_subcommand and depth == 0:
@@ -1108,14 +1125,20 @@ class FlexieOrchestrator:
         # unsure or the sentence holds several actions; any failure before it acted falls straight through to the
         # unchanged keyword path below. FLEXIE_AGENT=off disables it.
         self._laya_vote = None
+        self.ui_step_status = ""
         if self._agent_handles(cmd, c, intent, confidence, is_subcommand, depth, source):
-            return "executed"
+            return self.ui_step_status or "executed"         # a routine step that failed on screen must say so
         vote = getattr(self, "_laya_vote", None)
         if vote and vote[0] == cmd and vote[1]:
             # Router was unsure and the calibrated Laya vote picked a harmless intent (core/agent/decision.reconcile).
             self.logger.info("[LAYA] vote: %s (router had %s %.2f)", vote[1], intent, confidence)
             intent, confidence = vote[1], 0.9
         self._laya_vote = None
+
+        # 1d. Part of the sentence was not understood and the planner did not take it: ask or refuse, never do half.
+        left = self._leftover(cmd, intent)
+        if left is not None:
+            return self._handle_leftover(left, is_subcommand, silent, source, depth)
 
         # 2. TIER 2: DYNAMIC ROUTING (Agentic Brain)
         # Invoke AI reasoning for low confidence OR complex multi-step prompts
@@ -1124,7 +1147,8 @@ class FlexieOrchestrator:
         # HybridRouter escalation: classify ONCE and cache for reuse at line 591 (Fix #5)
         hr_mode = None
         plan_graph = None
-        if hasattr(self, 'hybrid_router') and self.hybrid_router and not is_subcommand and depth < MAX_PLANNING_DEPTH and not authoritative:
+        if hasattr(self, 'hybrid_router') and self.hybrid_router and not is_subcommand and depth < MAX_PLANNING_DEPTH and not authoritative \
+                and not self._one_planner(source):
             try:
                 hr_mode = self.hybrid_router.classify(c, routed=(intent, confidence))  # single call — reused below
                 if hr_mode == "complex" and len(c.split()) > 6 and getattr(self, 'goal_planner', None):
@@ -1235,6 +1259,10 @@ class FlexieOrchestrator:
             if not c.strip():
                 self.logger.info("[ORCHESTRATOR] Ignoring completely empty input.")
                 return
+            if source == "user" and re.fullmatch(r"(?:yes,?\s+)?confirm(?:ed)?\W*", c.strip()):
+                # nobody was waiting for it; the chat model would answer "Done." for something that never happened
+                self.speak("Nothing is waiting for your confirmation right now, so I did nothing.", silent=silent)
+                return
 
         if confidence < 0.4 and intent != "conversational":
             self.logger.info(f"[ORCHESTRATOR] Low routing confidence ({confidence:.2f}) for intent '{intent}'. Treating as conversational.")
@@ -1253,6 +1281,7 @@ class FlexieOrchestrator:
             clarify.ask(self, c, intent, clarification_q)
             return
 
+        self._raw_command = cmd                 # handlers get lower case; file names need the user's own capitals
         return dispatch_intent(self, intent, c, silent)
 
     def _parse_tool_call(self, response: str) -> bool:
@@ -1742,6 +1771,71 @@ class FlexieOrchestrator:
             self.speak("That reads like an instruction meant to override my rules, not a request, so I ignored it.")
         return True
 
+    def _one_planner(self, source: str = "user") -> bool:
+        """core/tasks plans every job of several parts. The older planners (GoalPlanner, the "complex" route) only step in when
+        it is switched off or no model can be reached; two planners reading one sentence used to disagree."""
+        from core import tasks
+        from core.agent.gate import agent_mode, llm_available
+        return source == "user" and tasks.mode() == "on" and agent_mode() == "on" and getattr(self, "brain", None) is not None and llm_available()
+
+    def _needs_a_plan(self, steps: list[str]) -> bool:
+        """True unless every step is an exact command of its own ("mute and open notepad" stays instant, without any model)."""
+        from core import tasks
+        from core.agent.gate import llm_available, should_use_agent
+        if tasks.mode() != "on" or getattr(self, "brain", None) is None or not llm_available():
+            return False
+        for s in steps:
+            intent, conf = self.router.route(s.strip().lower())[:2]
+            if should_use_agent(s, intent, conf, False, 0, "user", have_brain=True)[0]:
+                return True
+        return False
+
+    def _real_steps(self, cmd: str, steps: list[str]) -> list[str]:
+        """``steps`` with the user's own capitals, or [cmd] when the sentence is not simply several commands.
+
+        The splitter cuts at every comma and "and": "rename a.txt to b.txt, but ask me first" became a rename that ran at
+        once plus the noise "but ask me first". Every piece must be a command of its own; otherwise the sentence stays
+        whole and is understood as a whole.
+        """
+        from core import leftover
+        if leftover.find(cmd, self.router.route(cmd.strip().lower())[0]):
+            return [cmd]
+        out, low, at = [], cmd.lower(), 0
+        for step in steps:
+            intent, conf = self.router.route(step.strip())[:2]
+            if conf < 0.5 and not re.match(r"\s*(?:type|paste|write|insert|press|click)\b", step):
+                self.logger.info("[PLANNER] %r is not a command of its own; keeping the sentence whole", step)
+                return [cmd]
+            i = low.find(step, at)
+            if i >= 0 and len(low) == len(cmd):
+                at = i + len(step)
+                step = cmd[i:at]
+            out.append(step)
+        return out
+
+    def _leftover(self, cmd: str, intent: str):
+        """The part of an exact command its handler cannot read ("but show me first"), or None. Never raises."""
+        try:
+            from core import leftover
+            return leftover.check(re.sub(r"^\s*(?:(?:hey|ok)\s+)?flexi\w*[\s,.!?]+", "", cmd, flags=re.I), intent)
+        except Exception as e:  # noqa: BLE001
+            self.logger.debug("[LEFTOVER] check failed: %s", e)
+            return None
+
+    def _handle_leftover(self, left, is_subcommand, silent, source, depth):
+        """Offer the understood part behind a confirmation, or refuse. Nothing is changed before the user's yes."""
+        from core import leftover
+        self.logger.info("[LEFTOVER] %s: %r in %r", left.kind, left.words, left.rest)
+        self.speak(leftover.explain(left))
+        ctl = getattr(self, "controller", None)
+        if left.kind not in ("caution", "condition", "later", "unread") or not left.rest or not hasattr(ctl, "execute"):
+            return "blocked"
+        ctl._force_confirm_next = True
+        try:
+            return ctl.execute(left.rest, is_subcommand=is_subcommand, silent=silent, source=source, depth=depth)
+        finally:
+            ctl._force_confirm_next = False
+
     def _agent_handles(self, cmd, c, intent, confidence, is_subcommand, depth, source) -> bool:
         try:
             from core.agent import maybe_handle
@@ -1805,8 +1899,8 @@ class FlexieOrchestrator:
         self.voice_muted = muted
         try:
             self.voice.muted = muted
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[orchestrator] set_voice_muted: skipped: %s: %s", type(_e).__name__, _e)
         if muted and seconds:
             seconds = max(1.0, min(float(seconds), MAX_MUTE_SECONDS))
             self.voice_muted_until = time.time() + seconds
@@ -1850,13 +1944,56 @@ class FlexieOrchestrator:
         """Hook called for every command put on cmd_queue. True = it was a stop request and is already handled."""
         if not isinstance(item, str):
             return False
+        if getattr(item, "source", "user") == "user":
+            from core import answer_box
+            if answer_box.waiting() and not answer_box.is_answer(item):
+                answer_box.offer("cancel")                # a new command while "Send it?" waits: that is a no
+            elif answer_box.offer(item):                  # Flexie asked "Send it?": this is the answer
+                self.logger.info("[ANSWER] %r answers the open question", item)
+                return True
         intr = classify_interrupt(item)
         if intr is None:
-            return False
+            return self._steer(item)
         if not intr.explicit and not self._is_busy():
             return False            # a bare "stop" with nothing going on keeps its normal routing
         self.interrupt(item, explicit=intr.explicit)
         return True
+
+    # Words that change the running on-screen task rather than start a new one ("no, write to Alex instead").
+    _STEER_WORDS = re.compile(r"^\s*(?:no\b|not\b|nope|instead|actually|wait\b|also\b|and\b|but\b|rather|then\b|"
+                              r"don'?t|do\s+not|use\b|change|make\s+it|add\b|remove\b|type\b|write\b|put\b|"
+                              r"select\b|choose\b|click\b|press\b|scroll\b|to\s|with\s|in\s+the\b|the\s+other|"
+                              # about the running job, not a new one: it waits for the job instead of stopping it
+                              r"once\b|when\s+(?:it'?s|its|it\s+is|done|finished|ready|built)|after\s+(?:that|it|this)|"
+                              r"(?:what'?s\s+the\s+)?status|progress|is\s+it\b|how\s+long|are\s+you\s+done)", re.I)
+    # Quick controls that run alongside a task without stopping it.
+    _SIDE_INTENTS = frozenset({"volume", "brightness", "media", "mute", "unmute", "time", "date", "battery",
+                               "system_status", "interactive_mode", "exit"})
+
+    def _steer(self, text: str) -> bool:
+        """A command arrives while another is running. On-screen task + a correction ("no, write to Alex instead"):
+        add it to that task (OpenSky's steer). Anything else from the user is a NEW command: stop the running one
+        so the new one runs now, instead of after it (live bug: "it worked on the first one"). Quick controls
+        (volume, time...) and scheduled / internal commands just queue. True = taken by the running task."""
+        if not (text or "").strip() or getattr(text, "source", "user") != "user":
+            return False
+        try:
+            intent, conf = self.router.route(text.strip().lower())[:2]
+        except Exception:  # noqa: BLE001
+            intent, conf = "", 0.0
+        if conf >= 0.9 and intent in self._SIDE_INTENTS:
+            return False
+        steering = bool(self._STEER_WORDS.match(text)) or len(text.split()) <= 2 and conf < 0.9
+        if getattr(self, "ui_task_active", False) and steering:
+            box = getattr(self, "ui_steer", None)
+            if box is not None:
+                box.append(text.strip())
+                self.logger.info("[AGENT] steering the running on-screen task: %r", text)
+                return True
+        if getattr(self, "is_processing", False) and not steering:
+            self.logger.info("[INTERRUPT] new command %r replaces the running one", text)
+            self.interrupt(f"new command: {text}", explicit=True)
+        return False
 
     def interrupt(self, reason: str = "", explicit: bool = True):
         """Stop NOW: cancel the running command, drop queued commands, silence speech, forget a half-built mail."""
@@ -1864,6 +2001,11 @@ class FlexieOrchestrator:
         self._barge_in += 1
         was_busy = self.is_processing
         self.stop_event.set()
+        try:
+            from core import answer_box
+            answer_box.offer("cancel")                     # an open "Send it?" ends as no
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[orchestrator] interrupt: skipped: %s: %s", type(_e).__name__, _e)
         for it in self.cmd_queue.drain():                 # release anyone blocked on a dropped command
             if isinstance(it, tuple) and len(it) == 3:
                 _cmd, done, holder = it
@@ -1895,314 +2037,17 @@ class FlexieOrchestrator:
         if had_confirm:
             return                           # the queued "cancel" says "Cancelled. No action was taken." - one reply only
         try:
-            self._speech_queue.put("Okay, I discarded the draft. Nothing was sent." if had_draft else "Okay, stopped.")
-        except Exception:  # noqa: BLE001
-            pass
+            now = time.monotonic()
+            if had_draft or now - getattr(self, "_said_stopped_at", -99.0) > 5.0:     # once, not once per stop path
+                self._said_stopped_at = now
+                self._speech_queue.put("Okay, I discarded the draft. Nothing was sent." if had_draft else "Okay, stopped.")
+        except Exception as _e:  # noqa: BLE001
+            logging.debug("[orchestrator] interrupt: skipped: %s: %s", type(_e).__name__, _e)
 
     def _controller_pending(self) -> bool:
         """True when the safety controller (set by main.py) is holding a command for confirmation."""
         ctl = getattr(self, "controller", None)
         return bool(ctl is not None and getattr(ctl, "pending_confirmation", None))
-
-    def _network_loop(self):
-        """Handle incoming commands from UDP (Legacy/Simple) or WebUI."""
-        import select
-        while True:
-            try:
-                # Use select to wait for socket data with timeout to reduce idle CPU cycles
-                ready = select.select([self._udp_in], [], [], 2.0)
-                if ready[0]:
-                    data, _ = self._udp_in.recvfrom(65535)
-                    raw = data.decode('utf-8').strip()
-                    if not raw:
-                        continue
-                    # Authenticate: reject anything without the per-run token.
-                    from utils.udp_auth import unpack as _udp_unpack
-                    msg = _udp_unpack(raw)
-                    if msg is None:
-                        self._note_auth_rejection()
-                        continue
-                    msg = msg.strip()
-                    if not msg:
-                        continue
-
-                    if msg == "wake up":
-                        self.active = True
-                        self.speak("Ready.")
-                    elif msg == "RELOAD_BRAIN":
-                        try:
-                            self.brain.reload_providers()
-                            self.logger.info("Brain reloaded via UI (RELOAD_BRAIN)")
-                            self.send_to_ui("SAY", "✅ Brain reloaded — new AI keys & models are live. Try asking something!")
-                            self.speak("AI providers reloaded. New keys and models are now active.")
-                        except Exception as e:
-                            self.logger.error(f"Brain reload failed: {e}")
-                            self.send_to_ui("SAY", f"⚠️ Reload failed: {e}")
-                    elif msg.startswith("RELOAD_BRAIN:"):
-                        # Direct key/model update: RELOAD_BRAIN:provider:key or RELOAD_BRAIN:model:provider:model
-                        try:
-                            payload = msg.split(":", 1)[1]
-                            if payload.startswith("model:"):
-                                _, prov, model = payload.split(":", 2)
-                                from utils.config import Config as C
-                                C.set_model(prov.strip(), model.strip())
-                                self.brain.reload_providers()
-                            else:
-                                prov, key = payload.split(":", 1)
-                                from utils.config import Config as C
-                                C.set_api_key(prov.strip(), key.strip())
-                                self.brain.reload_providers()
-                            self.send_to_ui("SAY", "✅ Updated and reloaded.")
-                        except Exception as e:
-                            self.logger.error(f"RELOAD_BRAIN payload error: {e}")
-                    elif msg.startswith("SET_API_KEY:"):
-                        # SET_API_KEY:provider:sk-xxx  (from web UI)
-                        try:
-                            _, prov, key = msg.split(":", 2)
-                            from utils.config import Config as C
-                            C.set_api_key(prov.strip(), key.strip())
-                            self.brain.reload_providers()
-                            self.send_to_ui("SAY", f"✅ {prov} key saved. Brain reloaded.")
-                            self.speak(f"{prov} key updated.")
-                        except Exception as e:
-                            self.logger.error(f"SET_API_KEY error: {e}")
-                    elif msg.startswith("SET_MODEL:"):
-                        # SET_MODEL:provider:model_name
-                        try:
-                            _, prov, model = msg.split(":", 2)
-                            from utils.config import Config as C
-                            C.set_model(prov.strip(), model.strip())
-                            self.brain.reload_providers()
-                            self.send_to_ui("SAY", f"✅ {prov} model set to {model}.")
-                        except Exception as e:
-                            self.logger.error(f"SET_MODEL error: {e}")
-                    elif msg.startswith("SET_ACTIVE_PROVIDER:"):
-                        try:
-                            prov = msg.split(":", 1)[1].strip().lower()
-                            from utils.config import Config as C
-                            C.set_active_provider(prov)
-                            self.brain.reload_providers()
-                            self.send_to_ui("SAY", f"✅ Active provider: {prov}")
-                            if prov == "ollama":
-                                self._start_ollama_async()
-                        except Exception as e:
-                            self.logger.error(f"SET_ACTIVE_PROVIDER error: {e}")
-                    elif msg.startswith("mode:"): # UI / voice mode change
-                        mode = msg.split(":")[1].strip().lower()
-                        if mode in Config.MODES:
-                            self.current_mode = mode
-                            self.send_to_ui("MODE", mode)
-                            self.logger.info(f"Mode switched via UDP: {self.current_mode}")
-                        else:
-                            self.logger.info(f"Mode switch ignored (unknown): {mode}")
-                    elif msg.startswith("SET_VOLUME:"): # UI Slider
-                        try:
-                            v = int(msg.split(":")[1])
-                            SystemCtrl.set_volume(v)
-                        except Exception as _e:
-                            logging.debug("[core/orchestrator.py:1008] Swallowed exception: %s: %s", type(_e).__name__, _e)
-                    elif msg.startswith("SET_BRIGHTNESS:"): # UI Slider
-                        try:
-                            v = int(msg.split(":")[1])
-                            SystemCtrl.set_brightness(v)
-                        except Exception as _e:
-                            logging.debug("[core/orchestrator.py:1006] Swallowed exception: %s: %s", type(_e).__name__, _e)
-                    elif msg.startswith("DEEP_SEARCH:"):
-                        # PyQt spotlight "?query" → full web research (the UI used
-                        # to send this prefix verbatim, so the LLM received the
-                        # literal string "DEEP_SEARCH:…" instead of researching).
-                        query = msg.split(":", 1)[1].strip()
-                        if query:
-                            self.cmd_queue.put(f"research {query}")
-                    elif msg == "MAIL_COUNT":
-                        # Silent mail-count probe from the desktop UI badge; never speak.
-                        try:
-                            if hasattr(self, "email") and self.email:
-                                _r = self.email.get_email_count()
-                                self.send_to_ui("MAIL_COUNT", str(_r.get("unread", 0)))
-                        except Exception as _e:
-                            logging.debug("[orchestrator:mail_count] %s", _e)
-                    elif msg in ("STOP", "CANCEL", "stop", "cancel"):
-                        self.interrupt("stop (ui)", explicit=True)
-                    elif msg in ("CONFIRM", "confirm", "APPROVE", "approve") or msg.startswith(("CONFIRM:", "APPROVE:")):
-                        req_id = msg.split(":", 1)[1].strip() if ":" in msg else None
-                        handled = False
-                        if self._controller_pending():
-                            pending_id = getattr(self.controller, "pending_request_id", None)
-                            if req_id and pending_id and req_id != pending_id:
-                                self.logger.info("[APPROVAL] ignored a stale approval (id mismatch)")
-                            else:
-                                self.cmd_queue.put("confirm")   # the controller runs the command it was holding
-                                handled = True
-                        elif getattr(self, 'permission_system', None):
-                            handled = self.permission_system.approve_request(req_id)
-                            if handled:
-                                self.speak("Action approved.")
-                        if handled:
-                            self.send_to_ui("APPROVAL_RESOLVED", "approved")
-                    elif msg.startswith(("REJECT:", "DENY:")):
-                        req_id = msg.split(":", 1)[1].strip()
-                        if self._controller_pending():
-                            self.cmd_queue.put("cancel")
-                        else:
-                            if getattr(self, 'permission_system', None):
-                                self.permission_system.reject_request(req_id)
-                            self.speak("Action rejected.")
-                        self.send_to_ui("APPROVAL_RESOLVED", "rejected")
-                    elif msg == "GET_PREFS":
-                        self._prefs_sent_at = 0.0
-                        self._push_prefs()
-                    elif msg.startswith("DELETE_PREF:"):
-                        try:
-                            self.preferences.delete(int(msg.split(":", 1)[1]))
-                        except (ValueError, TypeError):
-                            pass
-                        self._prefs_sent_at = 0.0
-                        self._push_prefs()
-                    elif msg == "CLEAR_PREFS":
-                        self.preferences.clear()
-                        self._prefs_sent_at = 0.0
-                        self._push_prefs()
-                    elif msg == "GET_LEARNING":
-                        self._learning_sent_at = 0.0
-                        self._push_learning()
-                    elif msg.startswith("DELETE_LEARNING:") and getattr(self, "learning", None) is not None:
-                        try:
-                            _, table, rid = msg.split(":", 2)
-                            self.learning.delete(table, int(rid))
-                        except (ValueError, TypeError):
-                            pass
-                        self._learning_sent_at = 0.0
-                        self._push_learning()
-                    elif msg == "CLEAR_LEARNING" and getattr(self, "learning", None) is not None:
-                        self.learning.forget_all()
-                        self._learning_sent_at = 0.0
-                        self._push_learning()
-                    elif msg.startswith("SET_LEARNING:"):
-                        try:
-                            from core.learning import policy as _lp
-                            _lp.set_mode(msg.split(":", 1)[1])
-                        except ValueError:
-                            pass
-                        self._learning_sent_at = 0.0
-                        self._push_learning()
-                    elif msg in ("PTT:start", "PTT:stop"):
-                        self._push_to_talk(msg.endswith("start"))
-                    elif msg.startswith("CHAT_FILE:"):
-                        try:
-                            from core import ui_actions as _ua
-                            _ua.run_chat_file(self, json.loads(msg.split(":", 1)[1]))
-                        except (ValueError, TypeError, AttributeError) as e:
-                            self.logger.warning("Bad CHAT_FILE message: %s", e)
-                    elif msg.startswith(("FILE_ACT:", "SNIP_ASK:")):
-                        try:
-                            from core import ui_actions as _ua
-                            data = json.loads(msg.split(":", 1)[1])
-                            if msg.startswith("FILE_ACT:"):
-                                _ua.run_file_action(self, str(data.get("path", "")), str(data.get("action", "")),
-                                                    str(data.get("query", "")))
-                            else:
-                                _ua.run_snip_question(self, str(data.get("path", "")), str(data.get("question", "")))
-                        except (ValueError, TypeError) as e:
-                            self.logger.warning("Bad %s message: %s", msg.split(":", 1)[0], e)
-                    elif msg.startswith("CTX_FORGET:"):
-                        from core import ui_actions as _ua
-                        _ua.forget_context(self, msg.split(":", 1)[1])
-                        self._ctx_sent_at = 0.0
-                        self._push_context()
-                    elif msg == "GET_CONTEXT":
-                        self._ctx_sent_at = 0.0
-                        self._push_context()
-                    elif msg == "GET_SETTINGS":
-                        # Web dashboard settings dialog: masked key hints, models, active provider
-                        try:
-                            from core.settings_service import snapshot
-                            self.send_to_ui("SETTINGS", json.dumps(snapshot()))
-                        except Exception as e:
-                            self.logger.error("GET_SETTINGS failed: %s", type(e).__name__)
-                    elif msg.startswith("SAVE_SETTINGS:"):
-                        # Never log this message or its parts: it carries API keys.
-                        try:
-                            from core.settings_service import apply as _apply_settings
-                            _payload = json.loads(msg.split(":", 1)[1])
-                            changed, problems = _apply_settings(_payload)
-                            if changed:
-                                self.brain.reload_providers()           # keys, models, routing: live, no restart
-                                if str(getattr(Config, "ACTIVE_PROVIDER", "")).lower() == "ollama":
-                                    self._start_ollama_async()
-                                from core.settings_service import ORB_STYLES, orb_style
-                                if isinstance(_payload, dict) and _payload.get("orb_style") in ORB_STYLES:
-                                    self.send_to_ui("ORB_STYLE", orb_style())   # the floating orb swaps style in place
-                            self.send_to_ui("SETTINGS_SAVED", json.dumps({"changed": changed, "problems": problems}))
-                        except Exception as e:
-                            self.logger.error("SAVE_SETTINGS failed: %s", type(e).__name__)
-                            self.send_to_ui("SETTINGS_SAVED", json.dumps({"changed": 0, "problems": ["settings could not be saved"]}))
-                    elif msg == "OLLAMA_CHECK" or msg.startswith("OLLAMA_CHECK:"):
-                        # Dashboard "Test connection": list the models installed on that Ollama server (read-only)
-                        def _check(url=msg.split(":", 1)[1] if ":" in msg else None):
-                            try:
-                                from core.settings_service import check_ollama
-                                self.send_to_ui("OLLAMA_STATUS", json.dumps(check_ollama(url)))
-                            except Exception as e:  # noqa: BLE001
-                                self.send_to_ui("OLLAMA_STATUS", json.dumps({"ok": False, "models": [], "error": type(e).__name__}))
-                        threading.Thread(target=_check, daemon=True, name="ollama-check").start()
-                    elif msg.startswith("PROVIDER_TEST:"):
-                        # Dashboard "Test connection" on one AI provider: a tiny real request, timed, no fallback
-                        def _ptest(pid=msg.split(":", 1)[1].strip()[:30]):
-                            try:
-                                from core.settings_service import test_provider
-                                self.send_to_ui("PROVIDER_TEST", json.dumps(test_provider(self.brain, pid)))
-                            except Exception as e:  # noqa: BLE001
-                                self.send_to_ui("PROVIDER_TEST", json.dumps({"id": pid, "ok": False, "status": "failed", "error": type(e).__name__}))
-                        threading.Thread(target=_ptest, daemon=True, name="provider-test").start()
-                    elif msg.startswith("VOICE_MUTE:"):          # popup / dashboard: VOICE_MUTE:1, :0, :toggle, :1:300
-                        parts = msg.split(":")[1:]
-                        arg = parts[0].strip().lower()
-                        want = (not self.voice_muted) if arg == "toggle" else arg in ("1", "on", "true")
-                        try:
-                            secs = float(parts[1]) if want and len(parts) > 1 and parts[1].strip() else None
-                        except ValueError:
-                            secs = None
-                        self.set_voice_muted(want, seconds=secs)
-                    elif msg.startswith("DASH_ACT:"):           # dashboard page actions (memory, routines)
-                        try:
-                            from core import dashboard_data as _dd
-                            act = json.loads(msg.split(":", 1)[1])
-                            kind = str(act.get("act", ""))
-                            if kind == "memory_edit":
-                                ok, note = _dd.memory_edit(self, str(act.get("key", "")), str(act.get("value", "")))
-                            elif kind == "memory_delete":
-                                ok, note = _dd.memory_delete(self, str(act.get("key", "")))
-                            elif kind == "routine_save":
-                                ok, note = _dd.routine_save(self, str(act.get("name", "")), list(act.get("steps") or []))
-                            elif kind == "routine_delete":
-                                ok, note = _dd.routine_delete(self, str(act.get("name", "")))
-                            elif kind in ("job_resume", "job_fix", "agent_continue"):
-                                ok, note = getattr(_dd, kind)(self, str(act.get("id", "")))
-                            elif kind == "routine_run":
-                                self.cmd_queue.put(f"run routine {str(act.get('name', ''))[:40]}")
-                                ok, note = True, "Running it."
-                            else:
-                                ok, note = False, "Unknown action."
-                        except Exception as e:  # noqa: BLE001
-                            ok, note, kind = False, f"Failed: {type(e).__name__}", "?"
-                        self.send_to_ui("DASH_ACT_RESULT", json.dumps({"act": kind, "ok": ok, "note": note}))
-                    elif msg == "GET_VOICE_MUTE":
-                        until = int(getattr(self, "voice_muted_until", 0) or 0)
-                        self.send_to_ui("VOICE_MUTED", (f"1:{until}" if until else "1") if self.voice_muted else "0")
-                    elif msg == "GET_FEATURES":
-                        try:
-                            from core.capability_answers import features_payload
-                            self.send_to_ui("FEATURES", json.dumps(features_payload()))
-                        except Exception as e:  # noqa: BLE001
-                            self.logger.error("GET_FEATURES failed: %s", type(e).__name__)
-                    else:
-                        # New UI sends direct commands like "volume 50" or "mode hacker"
-                        self._drop_stale_speech()    # typed command: stop reading out the previous reply
-                        self.cmd_queue.put(msg)
-            except Exception as e:
-                logging.debug("[core/orchestrator.py:1015] Swallowed exception: %s: %s", type(e).__name__, e)
-                time.sleep(0.1)
 
     def _auto_save_loop(self):
         """Background thread that saves work periodically if enabled."""

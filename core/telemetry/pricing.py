@@ -8,7 +8,7 @@ authoritative:
          {"gpt-4o-mini": {"input_per_1m": 0.15, "output_per_1m": 0.60}}
      (put your real plan's prices there; model names match by exact name or prefix).
   3. Otherwise a rough blended per-1k-token rate per provider is used (the same
-     approximations ``TokenTracker`` in ``core/model_hub.py`` has always used).
+     approximations Flexie has always used).
 
 Every cost carries a ``source`` ("local" | "override" | "blended") so reports can say how
 trustworthy the number is.

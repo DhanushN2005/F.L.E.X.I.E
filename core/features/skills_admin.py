@@ -38,7 +38,8 @@ def resolve_source(x: str, downloads: Path | None = None) -> str:
     x = (x or "").strip().strip("\"'").rstrip(".")
     if not x or _importer().is_git_url(x) or os.path.exists(os.path.expanduser(x)):
         return x
-    dl = downloads or Path.home() / "Downloads"
+    from utils.known_folders import folder
+    dl = downloads or Path(folder("downloads", str(Path.home())))
     for cand in (x, x.replace(" ", "-"), x.replace(" ", "_"), x.replace(" ", "")):
         for p in (dl / cand, dl / f"{cand}.zip"):
             if p.exists():

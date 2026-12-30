@@ -454,7 +454,10 @@ class ContextMemory:
                 return f"continue_context_query:{cmd}"
 
         # References dictionary mapping for seamless workflow routing
-        if any(x == c for x in ["paste it", "paste the answer", "paste answer", "write it", "write the answer", "write that in the file", "write that", "paste that", "paste it there", "paste that there", "write that there", "write it there", "type it", "type that", "paste response", "paste it here", "paste that here"]) or \
+        from core.plan_text import has_multiple_actions
+        if has_multiple_actions(c):
+            pass                                        # "find X and paste the answer in notepad": the answer does not exist yet
+        elif any(x == c for x in ["paste it", "paste the answer", "paste answer", "write it", "write the answer", "write that in the file", "write that", "paste that", "paste it there", "paste that there", "write that there", "write it there", "type it", "type that", "paste response", "paste it here", "paste that here"]) or \
            re.search(r"\b(paste|type)\b.*\b(result|response|answer|that|it)\b.*\b(document|file|notepad|editor|here|there)\b", c) or \
            re.search(r"\b(paste|type)\b.*\b(result|response|answer)\b", c) or \
            re.fullmatch(r"write (?:it|that|the (?:answer|result|response))(?: (?:there|here|down))?", reference):
@@ -523,15 +526,15 @@ class ContextMemory:
         # Identify complex context-aware writing intents pointing to opened files/documents
         c_clean = c
         is_write_to_file = False
-        for keyword in ["in that opened document", "in that document", "in the document", "in that file", "in the file", "in that opened file", "in document"]:
-            if keyword in c_clean:
+        # Only a request to WRITE into the open document. "save this as a.md in documents" and "what is in that file" are not:
+        # matching "in document" anywhere used to type AI text into whatever window was in front.
+        place = r"\bin\s+(?:that\s+opened\s+|that\s+|the\s+)?(?:document|file)\b"
+        writes = re.match(r"^(?:(?:ok|okay|now|please)\s+)*(?:write|paste|insert|add|type|right|put|append)\b", c_clean)
+        if re.match(place, c_clean) or (writes and re.search(place, c_clean)):
+            from utils.file_names import wanted_name
+            if not wanted_name(c_clean)[0]:                     # a named file is a file to save, not the open window
                 is_write_to_file = True
-                c_clean = c_clean.replace(keyword, "").strip()
-                break
-
-        if c_clean.startswith("in that file") or c_clean.startswith("in the file") or c_clean.startswith("in the document"):
-            is_write_to_file = True
-            c_clean = c_clean.replace("in that file", "").replace("in the file", "").replace("in the document", "").strip()
+                c_clean = re.sub(place, "", c_clean, count=1).strip()
 
         if is_write_to_file:
             # Strip prefixes like "ok", "write", "paste", "insert", "add", "type", "right"

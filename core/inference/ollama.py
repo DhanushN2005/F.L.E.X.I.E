@@ -82,6 +82,26 @@ def keep_alive() -> str:
     return os.environ.get("FLEXIE_OLLAMA_KEEP_ALIVE", "2m").strip() or "2m"
 
 
+def runs_on_gpu(base_url: str | None = None) -> bool:
+    """True when the local model really sits on the graphics card. With nothing loaded there is no telling, so the model is
+    loaded first. (An interrupted Ollama update can leave it without its graphics files; everything then still works, but
+    reading a long request takes minutes.)"""
+    base = (base_url or ollama_base_url()).rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{base}/api/ps", timeout=0.8) as r:
+            empty = not json.loads(r.read().decode("utf-8")).get("models")
+        if empty:
+            body = {"model": getattr(Config, "OLLAMA_MODEL", ""), "keep_alive": keep_alive()}
+            req = urllib.request.Request(f"{base}/api/generate", json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60.0) as r:
+                r.read()
+        with urllib.request.urlopen(f"{base}/api/ps", timeout=0.8) as r:
+            loaded = json.loads(r.read().decode("utf-8")).get("models", [])
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(loaded) and all(m.get("size_vram", 0) > 0 for m in loaded)
+
+
 def light_options() -> dict:
     """CPU limit for local generation: FLEXIE_OLLAMA_THREADS, default half the logical cores (at least 2), so a local
     answer never pins every core while the user works. Empty dict when the user set 0 (Ollama decides)."""

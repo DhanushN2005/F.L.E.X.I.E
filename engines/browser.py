@@ -462,17 +462,17 @@ class BrowserEngine:
         try:
             if not (selector.startswith(".") or selector.startswith("#") or selector.startswith("[")):
                 # If text-based, find the actual element first
-                self.page.evaluate(f"""() => {{
-                    const el = Array.from(document.querySelectorAll('*')).find(e => e.innerText === "{selector}" || e.textContent === "{selector}");
-                    if (el) {{
+                self.page.evaluate("""(name) => {
+                    const el = Array.from(document.querySelectorAll('*')).find(e => e.innerText === name || e.textContent === name);
+                    if (el) {
                         el.style.outline = '4px solid red';
                         el.style.backgroundColor = 'rgba(255,0,0,0.2)';
-                        el.scrollIntoView({{behavior: 'smooth', block: 'center'}});
-                    }}
-                }}""")
+                        el.scrollIntoView({behavior: 'smooth', block: 'center'});
+                    }
+                }""", selector)                                    # an argument, never part of the script
             else:
                 self.page.add_style_tag(content=f"{selector} {{ outline: 4px solid red !important; background-color: rgba(255,0,0,0.2) !important; }}")
-                self.page.locator(selector).first.scroll_into_view_if_needed()
+                self.page.locator(selector).first.scroll_into_view_if_needed(timeout=1500)     # the default is 30 s of silence
             return True
         except Exception as _e:
             logging.debug("[engines/browser.py:276] Swallowed exception: %s: %s", type(_e).__name__, _e)
@@ -923,6 +923,14 @@ class BrowserEngine:
                 logging.debug("[engines/browser.py:696] Swallowed exception: %s: %s", type(_e).__name__, _e)
                 pass
 
+    def _pick(self, selector: str, option: str, wait: float) -> None:
+        """Click the list open, then the option. click_element reports a miss as text, so that text is checked."""
+        for name in (selector, option):
+            res = str(self.click_element(name))
+            if not res.startswith("Successfully"):
+                raise RuntimeError(res)
+            time.sleep(wait)
+
     def select_dropdown(self, selector: str, option: str) -> str:
         """Selects an option from a dropdown element."""
         if not self.page:
@@ -939,9 +947,7 @@ class BrowserEngine:
                 except Exception as _e:
                     logging.debug("[engines/browser.py:711] Swallowed exception: %s: %s", type(_e).__name__, _e)
                     # Let's try matching custom select elements by clicking and then clicking the option
-                    self.click_element(selector)
-                    time.sleep(0.3)
-                    self.click_element(option)
+                    self._pick(selector, option, 0.3)
 
             return f"Successfully selected option '{option}' from {selector}."
         except Exception as e:
@@ -949,9 +955,7 @@ class BrowserEngine:
             # Fallback to visual clicking the dropdown, then the option
             try:
                 self.logger.info("Triggering visual click sequence for dropdown select fallback...")
-                self.click_element(selector)
-                time.sleep(0.5)
-                self.click_element(option)
+                self._pick(selector, option, 0.5)
                 return f"Successfully selected option '{option}' from dropdown {selector} via coordinate-click cascade."
             except Exception as ve:
                 self.logger.error(f"Visual dropdown cascade failed: {ve}")
@@ -1189,6 +1193,9 @@ class BrowserEngine:
                     if 'new_page' in locals() and not new_page.is_closed():
                         new_page.close()
 
+            if not extracted_data:
+                return "I found pages about that but none of them could be read, so I have no report."
+
             # 3. Synthesize Report
             if hasattr(self, 'orchestrator') and self.orchestrator:
                 self.orchestrator.speak("Synthesizing research report...")
@@ -1214,7 +1221,8 @@ class BrowserEngine:
             from utils.paths import data_file
             report_dir = data_file("research")
             os.makedirs(report_dir, exist_ok=True)
-            report_path = os.path.join(report_dir, "flexie_research_report.md")
+            from engines.files import FileManager
+            report_path = FileManager._unique_path(os.path.join(report_dir, "flexie_research_report.md"))   # older reports stay
             with open(report_path, "w", encoding="utf-8") as f:
                 f.write(res)
             return f"I have finished researching {query}. A detailed comparative report has been saved to {report_path}."

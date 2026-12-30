@@ -1,12 +1,10 @@
 """Synonym second chance (core/router_synonyms.py), the exit guard, and "quit <app>" closing the app."""
-import logging
 
 import pytest
 
 from core.router import IntentRouter
 from core.router_synonyms import rewrite
 
-logging.disable(logging.CRITICAL)
 ROUTER = IntentRouter()
 
 

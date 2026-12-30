@@ -185,7 +185,7 @@ class WorkflowExecutor:
         # C. Verification for app operations
         elif any(x in step_lower for x in ["open", "launch", "run"]):
             curr_window = SystemCtrl.get_active_window_title()
-            app_name = re.sub(r"(open|run|launch|start|the|app)", "", step_lower).strip()
+            app_name = re.sub(r"\s+", " ", re.sub(r"\b(?:open|run|launch|start|the|app)\b", "", step_lower)).strip()
             if app_name == "camera":
                 is_app_active = orch.capability_validator.validate("camera", step_lower, pre_state)
             else:

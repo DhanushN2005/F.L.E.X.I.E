@@ -471,19 +471,20 @@ def test_ui17_is_online_false_when_all_probes_fail(monkeypatch):
 def test_ui18_path_resolver_keeps_filename_and_case(tmp_path):
     from pathlib import Path
 
+    from utils.known_folders import folder
     from utils.path_resolver import PathResolver
     r = PathResolver(workspace=str(tmp_path))
-    home = Path.home()
-    assert r.resolve("desktop/notes.txt") == str(home / "Desktop" / "notes.txt")
-    assert r.resolve("Documents\\Reports\\Q1.PDF") == str(home / "Documents" / "Reports" / "Q1.PDF")
-    assert r.resolve("Downloads folder") == str(home / "Downloads")
-    assert r.resolve("my desktop") == str(home / "Desktop")
-    assert r.resolve("in the downloads folder") == str(home / "Downloads")
+    at = lambda n: Path(folder(n))           # noqa: E731 - Windows' own answer: Desktop may live in OneDrive
+    assert r.resolve("desktop/notes.txt") == str(at("desktop") / "notes.txt")
+    assert r.resolve("Documents\\Reports\\Q1.PDF") == str(at("documents") / "Reports" / "Q1.PDF")
+    assert r.resolve("Downloads folder") == str(at("downloads"))
+    assert r.resolve("my desktop") == str(at("desktop"))
+    assert r.resolve("in the downloads folder") == str(at("downloads"))
     # alias only counts as the FIRST component
     assert r.resolve("project/desktop/Notes.txt") == os.path.join(str(tmp_path), "project/desktop/Notes.txt")
     assert r.resolve("Output/Result.py") == os.path.join(str(tmp_path), "Output/Result.py")   # case kept
     assert r.resolve("desktop/notes", default_extension=".txt").endswith("notes.txt")
-    assert r.resolve("desktop", default_extension=".txt") == str(home / "Desktop")
+    assert r.resolve("desktop", default_extension=".txt") == str(at("desktop"))
 
 
 # ------------------------------------------------------------------ preflight
@@ -779,9 +780,10 @@ def test_ui21_confirm_times_out_when_worker_died(monkeypatch):
     dead.join()
     v.speech_thread = dead
     monkeypatch.setattr(v, "listen", lambda timeout=None: "")
+    v.CONFIRM_WAIT, v.ECHO_GUARD = 0.5, 0.2               # it now also waits for an answer typed in the panel
     t0 = time.monotonic()
     assert v.confirm("Are you sure?") is False
-    assert time.monotonic() - t0 < 2.0
+    assert time.monotonic() - t0 < 4.0
 
 
 def test_ui14_google_asr_gets_operation_timeout(monkeypatch):

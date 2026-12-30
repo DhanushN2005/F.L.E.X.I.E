@@ -1,6 +1,7 @@
 import os
 import re
 
+from utils.known_folders import folder as known_folder
 from utils.voice_parse import strip_wake
 
 SPOKEN_CAP = 600
@@ -8,7 +9,7 @@ _TEXT_EXTS = (".txt", ".md", ".py", ".json")
 
 
 def downloads_dir() -> str:
-    return os.path.join(os.path.expanduser("~"), "Downloads")
+    return known_folder("downloads")
 
 
 def newest_file(folder: str, exts: tuple) -> str | None:
@@ -78,7 +79,7 @@ def handle_summarize(orch, c):
     elif "screen" in cmd:
         vision = getattr(orch, "vision", None)
         if vision and hasattr(vision, "analyze_screen"):
-            response = vision.analyze_screen("Summarize what is currently on the user's screen concisely.")
+            response = vision.analyze_screen(orch.brain, "Summarize what is currently on the user's screen concisely.")
         elif getattr(getattr(orch, "browser", None), "page", None):
             response = orch.browser.get_summary(orch.brain)
         else:

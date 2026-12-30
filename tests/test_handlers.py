@@ -188,7 +188,7 @@ class FakeFiles:
     def delete_item(self, c):
         return "Deleted item."
 
-    def create_document(self, c, content, target_dir=None):
+    def create_document(self, c, content, target_dir=None, **_kw):
         self.last_created_path = r"C:\temp\doc.txt"
         return "Document created."
 

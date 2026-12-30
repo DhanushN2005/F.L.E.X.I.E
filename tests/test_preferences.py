@@ -178,7 +178,7 @@ def test_the_conversation_prompt_includes_what_was_learned_and_is_wired_to_the_u
     from core.handlers import dispatcher
     src = inspect.getsource(dispatcher.handle_conversational)
     assert "prefs.prompt_block(c)" in src and "LEARN_PREFERENCES" in src
-    osrc = inspect.getsource(orchestrator.FlexieOrchestrator)
+    osrc = inspect.getsource(orchestrator.FlexieOrchestrator) + inspect.getsource(orchestrator.UiMessages)
     assert "_try_preference_statement(c, silent)" in osrc and '"GET_PREFS"' in osrc and "DELETE_PREF:" in osrc and '"CLEAR_PREFS"' in osrc
 
 

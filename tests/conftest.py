@@ -40,6 +40,15 @@ def _laya_off_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_extra_keys(monkeypatch):
+    """The user's second, third... API key and provider order must not change what a test sees."""
+    import os
+    import re
+    for name in [n for n in os.environ if re.fullmatch(r"[A-Z]+_API_KEY_\d{1,2}", n) or n == "FLEXIE_AI_ORDER"]:
+        monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
 def _never_write_the_real_env(tmp_path_factory, monkeypatch):
     """Settings writes (mute, keys, models) go to a temp .env in tests, never the user's real one."""
     import utils.config as cfg
@@ -124,3 +133,42 @@ def flexie_ui(monkeypatch):
     yield w, sent, app
     w.close()
     w.panel.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_keystrokes(monkeypatch):
+    """No test may type into the real desktop: interactive mode's typing goes to a recorder unless a test opts out
+    with its own stub. (A test once typed an address into whatever window was in front.)"""
+    typed = []
+    try:
+        from core.ui import uia
+    except Exception:  # noqa: BLE001
+        yield typed
+        return
+    monkeypatch.setattr(uia, "type_text", lambda text, interval=0.0, newline="enter": typed.append(text))
+    monkeypatch.setattr(uia, "_click", lambda el: typed.append(("click", el.id)) or "clicked its centre")
+    monkeypatch.setattr(uia, "bring_to_front", lambda win: True)
+    try:                                   # what is open on the real screen must never change a test's result
+        from core.ui import mode
+        monkeypatch.setattr(mode, "_browser_in_front", lambda: False)
+        monkeypatch.setattr(mode, "_any_browser", lambda: False)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.handlers import context
+        monkeypatch.setattr(context, "_paste_target", lambda: ("notepad", False))
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                   # nobody types an answer in a test: do not wait 20 seconds for one
+        from core import answer_box
+        monkeypatch.setattr(answer_box, "TYPED_WAIT", 0.3)
+    except Exception:  # noqa: BLE001
+        pass
+    try:                                   # no real keys, clicks or mouse moves either (tests may stub their own)
+        import pyautogui
+        for name in ("hotkey", "press", "click", "write", "typewrite", "keyDown", "keyUp", "moveTo", "scroll",
+                     "hscroll", "doubleClick", "rightClick", "dragTo", "mouseDown", "mouseUp"):
+            monkeypatch.setattr(pyautogui, name, lambda *a, _n=name, **k: typed.append((_n, a)))
+    except Exception:  # noqa: BLE001
+        pass
+    yield typed

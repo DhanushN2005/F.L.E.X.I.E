@@ -131,11 +131,13 @@ def builtin_routines(orch=None) -> dict[str, list[str]]:
         macros = None
         if "PYTEST_CURRENT_TEST" not in os.environ:
             try:
-                mtime = os.path.getmtime("macros.json") if os.path.exists("macros.json") else None
+                from utils.paths import data_file
+                path = data_file("macros.json")
+                mtime = os.path.getmtime(path) if os.path.exists(path) else None
                 if mtime is not None and _macro_cache.get("mtime") == mtime:
                     macros = _macro_cache.get("data")
                 elif mtime is not None:
-                    with open("macros.json", encoding="utf-8") as f:
+                    with open(path, encoding="utf-8") as f:
                         loaded = json.load(f)
                     macros = loaded if isinstance(loaded, dict) else None
                     _macro_cache.update(mtime=mtime, data=macros)
@@ -406,13 +408,28 @@ def _name_from_run(command: str) -> str:
     return _norm(m.group("name")) if m else ""
 
 
-def run_steps(orch, name: str, steps: list[str], *, sleep=time.sleep, timeout: float = STEP_TIMEOUT) -> str:
-    """Run ``steps`` in order through the command queue and return the spoken result. Blocks; call off the worker."""
+def _on_screen_now(orch) -> bool:
+    try:
+        from core.ui import mode
+        return mode.active(orch)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def run_steps(orch, name: str, steps: list[str], *, sleep=time.sleep, timeout: float = STEP_TIMEOUT,
+              source: str = "macro") -> str:
+    """Run ``steps`` in order through the command queue and return the spoken result. Blocks; call off the worker.
+
+    In interactive mode the first step that fails ends the routine: the next ones would click and type in a window that
+    is not the one they were written for."""
     from core.queue_item import tagged
     real = [s for s in steps if wait_seconds(s) is None]
-    ran, failed, stopped = 0, [], False
+    ran, failed, stopped, cut = 0, [], False, False
     stop_event = getattr(orch, "stop_event", None)
     for step in steps:
+        if failed and source == "macro" and _on_screen_now(orch):
+            cut = True
+            break
         secs = wait_seconds(step)
         if secs is not None:
             if stop_event is not None and hasattr(stop_event, "wait"):
@@ -424,7 +441,7 @@ def run_steps(orch, name: str, steps: list[str], *, sleep=time.sleep, timeout: f
             continue
         done, holder = threading.Event(), []
         try:
-            orch.cmd_queue.put((tagged(step, "macro"), done, holder))
+            orch.cmd_queue.put((tagged(step, source), done, holder))
         except Exception as e:  # noqa: BLE001
             failed.append((step, str(e)))
             continue
@@ -453,7 +470,7 @@ def run_steps(orch, name: str, steps: list[str], *, sleep=time.sleep, timeout: f
             bits.append(f"'{step}' timed out")
         else:
             bits.append(f"'{step}' failed")
-    return f"Routine '{name}': {ran} of {total} steps ran; " + "; ".join(bits) + "."
+    return f"Routine '{name}': {ran} of {total} steps ran; " + "; ".join(bits) + (", so I stopped there." if cut else ".")
 
 
 def handle_run(orch, command: str, *, background: bool = True) -> bool:
@@ -467,12 +484,15 @@ def handle_run(orch, command: str, *, background: bool = True) -> bool:
     if not steps:
         _say(orch, f"Routine '{name}' has no steps yet. Add one with 'add open vscode to {name}'.")
         return True
+    # Started by a schedule: its steps never use the screen (core/agent maybe_handle) or answer a question.
+    source = "schedule" if getattr(getattr(orch, "controller", None), "_cmd_source", "user") in (
+        "schedule", "automation") else "macro"
     n = len([s for s in steps if wait_seconds(s) is None])
     _say(orch, f"Running {name}: {n} step{'s' if n != 1 else ''}.")
 
     def _go():
         try:
-            _say(orch, run_steps(orch, name, steps))
+            _say(orch, run_steps(orch, name, steps, source=source))
         except Exception as e:  # noqa: BLE001
             logger.exception("routine %s failed", name)
             _say(orch, f"Routine '{name}' stopped: {str(e)[:100]}")

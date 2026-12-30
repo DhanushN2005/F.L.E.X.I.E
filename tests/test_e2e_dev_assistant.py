@@ -24,7 +24,6 @@ from core.jobs.models import JobStatus
 from core.jobs.planner import generate_project_spec
 from core.jobs.scaffold import scaffold_project
 from core.jobs.verifier import detect_stack, verify_and_update_acceptance
-from core.model_hub import ModelHub
 from utils.preflight import run_preflight
 
 
@@ -119,15 +118,7 @@ class TestEndToEndDevAssistant:
             acc_content = f.read()
         assert "[x]" in acc_content
 
-        # 7. Model Hub Routing & Token Tracker
-        hub = ModelHub()
-        mapping = hub.get_mapping_for_task("code")
-        assert mapping.cloud_model != ""
-        hub.tracker.record("groq", "code", prompt_tokens=150, completion_tokens=80, job_id=job.id)
-        job_cost_rep = hub.tracker.get_job_report(job.id)
-        assert job_cost_rep["total_tokens"] == 230
-
-        # 8. Desktop Launcher integration
+        # 7. Desktop Launcher integration
         with patch("core.jobs.launcher.find_vscode_executable", return_value=None):
             with patch("os.startfile", create=True) as mock_start:
                 with patch("webbrowser.open") as mock_web:

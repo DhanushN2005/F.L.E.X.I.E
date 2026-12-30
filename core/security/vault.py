@@ -39,7 +39,7 @@ _ENTROPY = b"Flexie key vault v1"
 _FORMAT = "flexie-vault"
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}$")
-_SECRET_NAME_RE = re.compile(r"(_API_KEY$|_KEY$|_TOKEN$|SECRET|PASSWORD|PASSWD|^FLEXIE_PASS$)", re.IGNORECASE)
+_SECRET_NAME_RE = re.compile(r"(_API_KEY(?:_\d{1,2})?$|_KEY$|_TOKEN$|SECRET|PASSWORD|PASSWD|^FLEXIE_PASS$)", re.IGNORECASE)
 NOT_SUPPORTED = ("The Flexie key vault uses Windows DPAPI and works only on Windows. "
                  "On this system keep your keys in the environment or in .env.")
 _lock = threading.RLock()

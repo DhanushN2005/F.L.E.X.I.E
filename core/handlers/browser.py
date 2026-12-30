@@ -4,7 +4,8 @@ from utils.config import Config
 
 
 def handle_browser_navigate(orch, c):
-    url = re.sub(r"\b(open website|go to|navigate to|open url|visit|open it again)\b", "", c).strip()
+    url = re.sub(r"^\s*(?:please\s+)?(?:open\s+it\s+again|open|go\s+to|navigate\s+to|take\s+me\s+to|browse\s+to|visit)\b"
+                 r"\s*(?:(?:the\s+)?(?:website|url|site)\b)?", "", c, flags=re.I).strip()
     is_url = bool(url) and " " not in url and (
         url.startswith(("http://", "https://", "file://", "localhost")) or "." in url
     )
@@ -20,9 +21,20 @@ def handle_browser_navigate(orch, c):
     return True
 
 
+def _field_and_text(c: str) -> tuple[str, str]:
+    """(field, text) of 'fill the email with a@b.c' / 'type hello into the search box'. '' for what was not said."""
+    parts = re.split(r"\s+(?:with|as)\s+", c.strip(), maxsplit=1)
+    if len(parts) == 1:
+        m = re.match(r"\s*(?:please\s+)?type\s+(?P<text>.+?)\s+(?:in|into)\s+(?:the\s+)?(?P<field>.+?)\s*$", c)
+        if m:
+            return m.group("field"), m.group("text")
+    field = re.sub(r"^\s*(?:please\s+)?(?:fill(?:\s+(?:in|field))?|type(?:\s+in(?:to)?)?)\b", "", parts[0]).strip()
+    return field, parts[1].strip() if len(parts) > 1 else ""
+
+
 def handle_browser_control(orch, c):
     if "hover" in c:
-        target = re.sub(r"(hover over|hover on|hover)", "", c).strip()
+        target = re.sub(r"\bhover(?:\s+(?:over|on))?\b", "", c, count=1).strip()
         orch.speak(orch.browser.hover_element(target))
     elif "select" in c and "from" in c:
         parts = re.split(r"\s+from\s+", re.sub(r"^(select|choose)\s+", "", c).strip())
@@ -32,7 +44,7 @@ def handle_browser_control(orch, c):
         else:
             orch.speak(orch.browser.click_element(c))
     elif "click" in c:
-        target = re.sub(r"(click on|click the|click)", "", c).strip()
+        target = re.sub(r"\bclick(?:\s+on)?(?:\s+the)?\b", "", c, count=1).strip()
         orch.ctx.update(selector=target)
 
         # SAFETY CHECK
@@ -43,13 +55,15 @@ def handle_browser_control(orch, c):
                 return True
 
         orch.speak(orch.browser.click_element(target))
-    elif "fill" in c or "type" in c:
-        cmd_parts = re.split(r" with | as ", c)
-        val = cmd_parts[1] if len(cmd_parts) > 1 else "data"
-        target = re.sub(r"(fill field|fill|type in|type)", "", cmd_parts[0]).strip()
+    elif re.search(r"\b(?:fill|type)\b", c):
+        target, val = _field_and_text(c)
+        if not target or not val:              # never type a made-up value into the user's form
+            orch.speak(f"What should I type{f' into {target}' if target else ''}? "
+                       f"Say 'fill {target or 'the field name'} with', then the text.")
+            return True
         orch.speak(orch.browser.fill_field(target, val))
     elif "scroll" in c:
-        direction = "up" if "up" in c else "down"
+        direction = "up" if re.search(r"\bup\b", c) else "down"
         orch.speak(orch.browser.scroll(direction))
     elif "capture" in c or "screenshot" in c:
         orch.speak(orch.browser.capture_page())
@@ -58,7 +72,7 @@ def handle_browser_control(orch, c):
 
 def handle_browser_tabs(orch, c):
     if "new" in c:
-        url = re.sub(r"(open a new tab|new tab|open new tab)", "", c).strip()
+        url = re.sub(r"\b(?:open\s+)?(?:a\s+)?new\s+tab\b(?:\s+(?:with|for|to)\b)?", "", c).strip()
         if not url:
             url = "https://www.google.com"
         orch.speak(orch.browser.new_tab(url))

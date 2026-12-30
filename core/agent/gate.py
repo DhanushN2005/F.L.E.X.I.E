@@ -30,7 +30,7 @@ FUZZY_INTENTS = frozenset({
 WHOLE_SENTENCE_INTENTS = frozenset({
     "model3d_create", "model3d_edit", "model3d_molecule", "molecule3d", "model3d_open", "model3d_undo", "model3d_list",
     # their own phrasing has commas ("in outlook, always sign emails as Best, Sam"): one request, not several
-    "app_note", "calendar_change", "chrome_profile",
+    "app_note", "calendar_change", "chrome_profile", "ip_whitelist",
 })
 # Intents that are always handled by their own exact handler.
 NEVER_AGENT_INTENTS = frozenset({
@@ -44,9 +44,10 @@ _CONTROL = re.compile(r"^\s*(?:confirm|cancel|approve|deny|reject|yes|yeah|yep|n
 # One plain volume / brightness / player command ("set volume to 30%", "stop song", "next song", "what song is this").
 _SIMPLE_CONTROL = re.compile(
     r"^\s*(?:please\s+)?(?:"
-    r"(?:set|turn|put|make)\s+(?:the\s+)?(?:volume|brightness|sound)\s+(?:to|at|by)?\s*\d+\s*(?:%|percent)?|"
+    r"(?:set|turn|put|make)\s+(?:the\s+)?(?:volume|brightness|sound)\s+(?:(?:up|down)\s+)?(?:to|at|by)?\s*\d+\s*(?:%|percent)?|"
     r"(?:(?:turn|put)\s+)?(?:up|down|increase|decrease|raise|lower)\s+(?:the\s+)?(?:volume|brightness|sound)(?:\s+by\s+\d+\s*(?:%|percent)?)?|"
     r"(?:turn\s+)?(?:volume|brightness|sound)\s+(?:up|down)(?:\s+by\s+\d+)?|"
+    r"(?:volume|brightness)\s+(?:to\s+)?\d+\s*(?:%|percent)?|"
     r"(?:un)?mute(?:\s+(?:it|the\s+sound|the\s+volume))?|"
     r"(?:stop|pause|resume|continue|skip|next|previous|halt)(?:\s+(?:the|this|that))?(?:\s+(?:song|music|video|track|playback))?|"
     r"(?:next|previous)\s+(?:song|track|video)|"
@@ -83,6 +84,28 @@ def is_compound(text: str) -> bool:
         return bool(re.search(r"\b(?:then|and then|after that|afterwards)\b", text or "", re.I))
 
 
+# "open notepad", "launch chrome please": one installed app by name. Nothing to plan, so no model call.
+_PLAIN_OPEN = re.compile(r"^\s*(?:please\s+)?(?:open|launch|start)\s+(?:the\s+|my\s+)?(?P<app>[\w .+-]{2,40}?)(?:\s+app)?"
+                         r"(?:\s+(?:please|for\s+me|now))*\s*[.!]*$", re.I)
+
+
+def is_plain_app_open(text: str) -> bool:
+    m = _PLAIN_OPEN.match(text or "")
+    if not m:
+        return False
+    from utils.config import Config
+    from utils.file_names import KNOWN_EXTS
+    name = re.sub(r"\s+folder$", "", m.group("app").strip().lower())
+    return name in Config.APPS or name in Config.FOLDER_SHORTCUTS or bool(
+        re.fullmatch(rf"[\w()+\-.]+\.(?:{'|'.join(KNOWN_EXTS)})", name))
+
+
+def _more_than_a_switch(text: str, intent: str) -> bool:
+    """"silence please, i am in a meeting" is not "start meeting mode"."""
+    from core import leftover
+    return any(w not in leftover._vocabulary(intent) for w in leftover._words(text))
+
+
 def should_use_agent(text: str, intent: str, confidence: float, is_subcommand: bool, depth: int, source: str,
                      mode: str | None = None, have_brain: bool = True) -> tuple[bool, str]:
     """(use_agent, reason). Pure apart from the cached online/Ollama probe."""
@@ -96,10 +119,17 @@ def should_use_agent(text: str, intent: str, confidence: float, is_subcommand: b
     t = (text or "").strip()
     if len(t) < 4 or _CONTROL.match(t):
         return False, "control word"
-    if intent in NEVER_AGENT_INTENTS:
+    if intent in NEVER_AGENT_INTENTS and not (intent == "meeting_mode" and _more_than_a_switch(t, intent)):
         return False, f"exact handler ({intent})"
-    if intent in ("media", "youtube") and confidence >= 0.9 and _SIMPLE_CONTROL.match(t):
+    if intent in ("media", "youtube") and _SIMPLE_CONTROL.match(t):
         return False, "exact simple control"            # one plain player/volume command: run it directly, no model, no second spoken summary
+    if intent == "app_op" and is_plain_app_open(t):
+        return False, "exact app"
+    from core import leftover
+    left = leftover.find(t, intent)
+    if (left is not None or leftover.unread(t, intent) or leftover.mostly_unread(t, intent)) and llm_available():
+        # not every word was explained, in whatever wording or language: let the model read the meaning, never guess
+        return True, f"leftover {left.kind}: {left.words[:60]}" if left else "leftover: words the exact command cannot explain"
     compound = is_compound(t) and not (intent in WHOLE_SENTENCE_INTENTS and confidence >= EXACT_CONFIDENCE)
     fuzzy = confidence < EXACT_CONFIDENCE or intent in FUZZY_INTENTS
     if not (compound or fuzzy):

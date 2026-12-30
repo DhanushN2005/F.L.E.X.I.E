@@ -36,6 +36,7 @@ pywin32>=306; sys_platform == "win32"   # pythoncom (action worker COM init); wa
 requests>=2.33.0
 websockets>=12.0,<17.0.0
 ddgs>=8.0.0  # successor of duckduckgo-search (renamed upstream)
+trafilatura>=1.8.0       # clean article text for web answers (Apache 2.0); pages are still fetched by Flexie's own guarded code
 beautifulsoup4>=4.12.0  # page text for research, web search and image download
 defusedxml>=0.7.1       # safe XML parsing for RSS feeds (falls back to the stdlib parser without it)
 segno>=1.6.0            # QR codes, pure Python

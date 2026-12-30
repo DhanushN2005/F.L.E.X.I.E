@@ -153,3 +153,8 @@ workspace/.flexie_turns.jsonl
 # coverage data
 .coverage
 .coverage.*
+# old versions of files Flexie replaced for the user
+replaced_files/
+flexie_triggers.json
+kokoro-v1.0.onnx
+voices-v1.0.bin

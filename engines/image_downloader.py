@@ -172,7 +172,8 @@ def _save_image(url: str, folder: str, seen: set[str]) -> str:
 
 
 def default_root() -> str:
-    return os.path.join(getattr(Config, "USER_HOME", os.path.expanduser("~")), "Downloads", "Flexie Images")
+    from utils.known_folders import folder
+    return os.path.join(folder("downloads", getattr(Config, "USER_HOME", None)), "Flexie Images")
 
 
 def _folder_for(label: str, root: str | None) -> str:

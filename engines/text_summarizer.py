@@ -1,8 +1,12 @@
 import html
 import logging
+import os
 import re
+from urllib.parse import urljoin
 
 import requests
+
+MAX_REDIRECTS = 5
 
 
 class TextSummarizerEngine:
@@ -49,12 +53,33 @@ class TextSummarizerEngine:
         text = re.sub(r"(?s)<[^>]+>", " ", raw)
         return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
+    @staticmethod
+    def _get(url: str):
+        """GET ``url``, checking every address on the way. The user may name a server on their own network; a page may
+        never redirect Flexie to one (router page, local service, cloud metadata). Returns (response, refusal)."""
+        from core.security.ssrf import guard, host_of, is_safe_url
+        first = host_of(url)
+        for hop in range(MAX_REDIRECTS + 1):
+            ok, why = guard(url) if hop == 0 or host_of(url) == first else is_safe_url(url)
+            if not ok:
+                return None, f"I didn't open that page: {why}."
+            resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"}, allow_redirects=False)
+            if resp.status_code not in (301, 302, 303, 307, 308):
+                return resp, ""
+            target = (resp.headers or {}).get("Location") or (resp.headers or {}).get("location")
+            if not target:
+                return resp, ""
+            url = urljoin(url, target)
+        return None, "That page redirects too many times."
+
     def summarize_url(self, url: str, num_sentences: int = 3) -> str:
         """Fetch URL content and summarize it."""
         if not re.match(r"https?://", url or "", re.IGNORECASE):
             return "Please give me a full http or https link to summarize."
         try:
-            resp = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            resp, refusal = self._get(url)
+            if resp is None:
+                return refusal
             if resp.status_code != 200:
                 return f"Couldn't fetch that page (HTTP {resp.status_code})."
             ctype = (resp.headers.get("Content-Type") or "").lower()
@@ -71,6 +96,12 @@ class TextSummarizerEngine:
 
     def summarize_file(self, filepath: str, num_sentences: int = 5) -> str:
         """Read a text file and summarize it."""
+        from core.security.file_policy import PolicyDenied, check_read
+        try:
+            filepath = check_read(os.path.abspath(os.path.expanduser(filepath or "")))
+        except PolicyDenied as e:
+            logging.warning("[SUMMARIZE] refused: %s", e)
+            return "I don't read that file: it holds passwords, keys or system data."
         try:
             with open(filepath, encoding="utf-8", errors="ignore") as f:
                 text = f.read(2_000_000)

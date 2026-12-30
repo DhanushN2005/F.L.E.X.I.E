@@ -1,4 +1,5 @@
 """3D modelling: closed, outward-facing meshes; valid OBJ/MTL/STL; AI specs validated; routing; honest fallbacks."""
+import importlib.util
 import json
 import struct
 from collections import Counter
@@ -313,9 +314,10 @@ def test_wheels_are_turned_to_roll():
 
 
 # ───────────── molecules ─────────────
-rdkit = pytest.importorskip("rdkit")
+needs_rdkit = pytest.mark.skipif(importlib.util.find_spec("rdkit") is None, reason="rdkit (optional) is not installed")
 
 
+@needs_rdkit
 def test_molecule_from_smiles_is_chemically_right():
     from core import molecule3d as mol3d
     spec, how = mol3d.build("CC(=O)Nc1ccc(O)cc1")                     # paracetamol, offline via RDKit
@@ -329,6 +331,7 @@ def test_molecule_from_smiles_is_chemically_right():
     assert v["info"]["labels"] and not v["info"]["floor"] and [g["key"] for g in v["info"]["legend"]] == ["C", "H", "N", "O"]
 
 
+@needs_rdkit
 def test_molecule_uses_pubchem_then_ai_smiles(monkeypatch):
     from core import molecule3d as mol3d
     monkeypatch.setattr(mol3d, "from_pubchem", lambda name: None)     # offline
@@ -344,6 +347,7 @@ def test_molecule_uses_pubchem_then_ai_smiles(monkeypatch):
         mol3d.build("flibbertigibbet", Bad())
 
 
+@needs_rdkit
 def test_molecule_voice_command(monkeypatch):
     from core import molecule3d as mol3d
     from core.features import model3d

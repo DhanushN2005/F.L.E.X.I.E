@@ -21,6 +21,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -118,7 +119,7 @@ class LLMProvider:
     @property
     def api_key(self) -> str | None:
         """Get the API key from environment."""
-        return os.environ.get(self.api_key_env)
+        return next(iter(re.split(r"[\s,;]+", os.environ.get(self.api_key_env, "").strip())), "") or None
 
     @property
     def circuit_open(self) -> bool:
@@ -260,7 +261,9 @@ class LLMProviderManager:
 
     def get_available_providers(self, vision_required: bool = False) -> list[LLMProvider]:
         """Get providers sorted by priority, filtered by availability + ACTIVE_PROVIDER."""
+        from core.key_router import order
         active = os.getenv("ACTIVE_PROVIDER", "auto").lower()
+        rank = {name: i for i, name in enumerate(order(active))}
         available = []
         for p in self.providers:
             if active != "auto" and p.name != active and p.name != "ollama":
@@ -277,7 +280,7 @@ class LLMProviderManager:
             except Exception as _e:
                 logging.debug("[core/llm_providers.py] model refresh failed: %s: %s", type(_e).__name__, _e)
             available.append(p)
-        return sorted(available, key=lambda x: x.priority)
+        return sorted(available, key=lambda x: (rank.get(x.name, len(rank)) if os.environ.get("FLEXIE_AI_ORDER") else 0, x.priority))
 
     def set_provider_model(self, provider_name: str, model: str) -> bool:
         """Update model for a provider at runtime + persist to .env via Config."""

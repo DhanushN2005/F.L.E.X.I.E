@@ -11,6 +11,15 @@ class BrowserAgent(BaseAgent):
         super().__init__("browser", "Browser Automation Agent")
         self.adapter = browser_adapter or LegacyBrowserAdapter(BrowserEngine())
 
+    @staticmethod
+    def _brain(payload):
+        """The running Flexie's brain; a second one would load its models and keys again."""
+        brain = payload.get("brain")
+        if brain is None:
+            from core.brain import Brain
+            brain = Brain()
+        return brain
+
     def execute_task(self, payload: dict[str, Any]) -> str:
         action = payload.get("action", "").lower().strip()
         target = payload.get("target", "").strip()
@@ -25,11 +34,8 @@ class BrowserAgent(BaseAgent):
         elif "fill" in action or "type" in action:
             return self.adapter.fill(target, value)
         elif "summary" in action or "summarize" in action:
-            # Need to pass orchestrator's brain
-            from core.brain import Brain
-            return self.adapter.get_summary(Brain())
+            return self.adapter.get_summary(self._brain(payload))
         elif action == "multi_tab_research":
-            from core.brain import Brain
-            return self.adapter.engine.multi_tab_research(target or value or "latest technology news", Brain())
+            return self.adapter.engine.multi_tab_research(target or value or "latest technology news", self._brain(payload))
         else:
             return f"Action '{action}' is not supported by BrowserAgent."

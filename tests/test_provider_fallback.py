@@ -238,3 +238,14 @@ def test_stream_skips_cooling_provider_and_cools_on_429():
     b.openai_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=stream_ok)))
     assert "".join(b.ask_stream("hello")) == "hi"
     assert b._fallback().cooling("groq", "qwen/qwen3.8-27b") > 0
+
+
+def test_a_used_up_day_is_not_called_a_few_seconds():
+    from core.security.rate_limiter import FallbackState
+    fb = FallbackState()
+    fb.failed("groq", "m", RuntimeError("429 Rate limit reached for model on tokens per minute (TPM)"))
+    assert "few seconds" in fb.busy_words()
+    fb.failed("groq", "m", RuntimeError("429 Rate limit reached for model on requests per day (RPD): Limit 100"))
+    assert "Today's free limit" in fb.busy_words()
+    fb.succeeded("gemini", "g")
+    assert "few seconds" in fb.busy_words()

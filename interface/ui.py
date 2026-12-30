@@ -1000,6 +1000,10 @@ class ControlPopup(QWidget):
             border-radius: 18px;
         }
         QFrame#InputCard[focus="true"] { border: 2px solid #3FA2FF; background: rgba(20, 36, 70, 230); }
+        QFrame#MainContainer[bar="true"] { background: rgba(8, 15, 34, 70); border: 1px solid rgba(63, 162, 255, 55);
+                                          border-radius: 12px; }
+        QFrame#MainContainer[bar="true"] QFrame#InputCard { background: transparent; border: none; }
+        QFrame#MainContainer[bar="true"] QFrame#InputCard[focus="true"] { background: rgba(8, 15, 34, 90); border: none; }
         QFrame#Pill { background: rgba(16, 217, 160, 22); border: 1px solid rgba(16, 217, 160, 70); border-radius: 13px; }
         QFrame#ProvPill { background: rgba(10, 18, 36, 200); border: 1px solid #2A4270; border-radius: 14px; }
         QFrame#ProvPill:hover { border: 1px solid #3FA2FF; }
@@ -1051,7 +1055,7 @@ class ControlPopup(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setMinimumWidth(460)
         self.setMaximumWidth(720)          # room for long answers
-        self._minimal = False
+        self._minimal = True               # compact bar by default; the panel remembers the user's last choice
         self._muted_from = 0
         self._accent = "#00BFFF"
         self._secondary = "#0080FF"
@@ -1305,10 +1309,13 @@ class ControlPopup(QWidget):
         ic = QHBoxLayout(self.input_card)
         ic.setContentsMargins(14, 6, 6, 6)
         ic.setSpacing(12)
-        ic.addWidget(_icon_label("chat", 22, "#3FA2FF"))
+        self._input_icon = _icon_label("chat", 22, "#3FA2FF")
+        ic.addWidget(self._input_icon)
         sep = QFrame()
         sep.setObjectName("HLine")
         sep.setFixedSize(1, 30)
+        self._input_sep = sep
+        self._input_layout = ic
         ic.addWidget(sep)
         self.spotlight = QLineEdit()
         self.spotlight.setObjectName("Spot")
@@ -1329,6 +1336,24 @@ class ControlPopup(QWidget):
         self.btn_send.setToolTip("Send (Enter)  •  start with ? for deep web research")
         self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
         ic.addWidget(self.btn_send)
+        # compact bar only: full view / hide, since the header is hidden there
+        self.btn_expand = QPushButton()
+        self.btn_expand.setObjectName("Chip")
+        self.btn_expand.setIcon(QIcon(_glyph("max", 14, "#C9D6F2")))
+        self.btn_expand.setFixedSize(28, 28)
+        self.btn_expand.setToolTip("Full view (Ctrl+F)")
+        self.btn_expand.setCursor(Qt.CursorShape.PointingHandCursor)
+        ic.addWidget(self.btn_expand)
+        self.btn_hide_bar = QPushButton()
+        self.btn_hide_bar.setObjectName("Chip")
+        self.btn_hide_bar.setIcon(QIcon(_glyph("close", 14, "#C9D6F2")))
+        self.btn_hide_bar.setFixedSize(28, 28)
+        self.btn_hide_bar.setToolTip("Hide (right-click the orb to open again)")
+        self.btn_hide_bar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hide_bar.clicked.connect(self.hide_animated)
+        ic.addWidget(self.btn_hide_bar)
+        self.btn_expand.hide()
+        self.btn_hide_bar.hide()
         from interface.ui_extras import ContextChips, MediaBar
         self.media_bar = MediaBar(lambda c: self.media_cmd.emit(c), glyph=_glyph)
         layout.addWidget(self.media_bar)
@@ -1545,6 +1570,7 @@ class ControlPopup(QWidget):
         shadow.setOffset(0, 8)
         shadow.setColor(QColor(0, 0, 0, 170))
         self.container.setGraphicsEffect(shadow)
+        self._shadow = shadow
 
         self.anim_group = QParallelAnimationGroup(self)
         self.pos_anim = QPropertyAnimation(self, b"pos")
@@ -1657,7 +1683,7 @@ class ControlPopup(QWidget):
             self.body_scroll.setMinimumWidth(self.body.minimumSizeHint().width() + sb + 6)   # content never clipped
             screen = self.screen() or QApplication.primaryScreen()
             room = (screen.availableGeometry().height() - 150) if screen is not None else 760
-            self.body_scroll.setFixedHeight(max(120, min(want, room)))   # scrolls only when taller than the screen
+            self.body_scroll.setFixedHeight(max(0 if self._minimal else 120, min(want, room)))  # scrolls when too tall
         self.container.adjustSize()
         m = self.main_layout.contentsMargins()
         self.setFixedHeight(self.container.sizeHint().height() + m.top() + m.bottom())
@@ -1834,7 +1860,7 @@ class ControlPopup(QWidget):
                 w.deleteLater()
         n = self._history_layout.count() - 1
         self.history_toggle.setText(f"History · {n}")
-        self.history_toggle.show()
+        self.history_toggle.setVisible(not self._minimal)
         self.history_area.setFixedHeight(min(260, 12 + 76 * n))          # grows with rows, then scrolls
 
     @staticmethod
@@ -1963,13 +1989,47 @@ class ControlPopup(QWidget):
         except Exception as _e:
             logging.debug("[interface/ui.py:refresh_provider_badge] Swallowed exception: %s: %s", type(_e).__name__, _e)
 
+    COMPACT_WIDTH = 340
+    COMPACT_ANSWER = 140          # px of answer text under the bar; it scrolls beyond that
+
     def set_minimal_mode(self, minimal=True):
-        """Compact view (Ctrl+F): header, command box and answer only."""
+        """Compact view (Ctrl+F): one slim bar, the command box with mic / send / full view / hide, and a few lines
+        of the answer under it. Full view: everything."""
         self._minimal = bool(minimal)
         full = not self._minimal
         for w in (self.status_card, self.metrics_frame, self.hardware_card, self.mode_container,
-                  self.grid_container, self.bottom_container, self.ver_stamp, self.subtitle, self.status_pill):
+                  self.grid_container, self.bottom_container, self.ver_stamp, self.subtitle, self.status_pill,
+                  self.header_container, self.media_bar, self.context_chips):
             w.setVisible(full)
+        # the bar is only the text box: Enter sends, Ctrl+F opens the full view, Esc hides it
+        for w in (self._input_icon, self._input_sep, self.btn_ptt, self.btn_send, self.btn_expand, self.btn_hide_bar,
+                  self.history_toggle, self.heard_label, self.actions_box):
+            w.setVisible(full and w not in (self.btn_expand, self.btn_hide_bar, self.actions_box, self.heard_label,
+                                            self.history_toggle))
+        if self._minimal:
+            self.history_area.hide()
+        if full and self.history_toggle.text() != "History":
+            self.history_toggle.show()                    # it has entries
+        self.container.setProperty("bar", self._minimal)
+        if getattr(self, "_shadow", None) is not None:
+            self._shadow.setEnabled(not self._minimal)        # no dark halo around the see-through bar
+        self._apply_style()
+        self.spotlight.setPlaceholderText("Ask Flexie…  (Enter to send, Ctrl+F full view)" if self._minimal
+                                          else "Type a command or ask a question…")
+        if self._minimal:
+            self.main_layout.setContentsMargins(2, 2, 2, 2)
+            self.container.layout().setContentsMargins(2, 2, 2, 2)
+            self.container.layout().setSpacing(4)
+            self._input_layout.setContentsMargins(10, 2, 10, 2)
+            self.container.setMinimumWidth(self.COMPACT_WIDTH - 4)
+            self.setMinimumWidth(self.COMPACT_WIDTH)
+        else:
+            self.main_layout.setContentsMargins(18, 14, 18, 22)
+            self.container.layout().setContentsMargins(18, 14, 18, 14)
+            self.container.layout().setSpacing(10)
+            self._input_layout.setContentsMargins(14, 6, 6, 6)
+            self.container.setMinimumWidth(424)
+            self.setMinimumWidth(460)
         if self._minimal or not self.quick_ai_container.isHidden():
             self.quick_ai_container.hide()
             self.provider_chevron.setPixmap(_glyph("chevron", 14, "#C9D6F2"))
@@ -3055,6 +3115,7 @@ class FlexieUI(QWidget):
         # light / dark popup (remembered), Esc closes, Ctrl+L jumps to the command box
         from PyQt6.QtCore import QSettings
         self._ui_settings = QSettings("Flexie", "Popup")
+        self.panel.set_minimal_mode(str(self._ui_settings.value("compact", "true")) != "false")   # slim bar by default
         self.panel.btn_theme.clicked.connect(self._toggle_popup_theme)
         if str(self._ui_settings.value("theme", "dark")) == "light":
             self.panel.set_theme(True)
@@ -3077,6 +3138,7 @@ class FlexieUI(QWidget):
         if hasattr(self.panel, 'btn_quick_apply'):
             self.panel.btn_quick_apply.clicked.connect(self._apply_quick_switch)
         self.panel.btn_min.clicked.connect(self._toggle_compact)
+        self.panel.btn_expand.clicked.connect(self._toggle_compact)
         self.panel.btn_pin.toggled.connect(self.panel.toggle_pin)
         self.panel.spotlight.returnPressed.connect(self._send_spotlight)
         self.panel.mode_combo.currentTextChanged.connect(self._change_mode)
@@ -3633,6 +3695,7 @@ class FlexieUI(QWidget):
 
     def _toggle_compact(self):
         self.panel.set_minimal_mode(not self.panel._minimal)
+        self._ui_settings.setValue("compact", "true" if self.panel._minimal else "false")
         self._reflow_ui()
 
     def _set_brightness(self, val):
@@ -3933,14 +3996,18 @@ class FlexieUI(QWidget):
             # Calculate required height and ideal width
             doc.setTextWidth(550) # Max internal text width
             ideal_w = int(doc.idealWidth()) + 50
-            self.panel.result_area.setMinimumWidth(min(600, max(300, ideal_w)))
+            if self.panel._minimal:
+                self.panel.result_area.setMinimumWidth(0)     # the bar's width, never wider
+            else:
+                self.panel.result_area.setMinimumWidth(min(600, max(300, ideal_w)))
             # Measure the height at the width the text will REALLY wrap at (the visible viewport, not a fixed 550):
             # at a narrower width the text needs more lines, and a height computed for 550 left only one line visible.
             real_w = self.panel.result_area.viewport().width()
             doc.setTextWidth(real_w if real_w > 100 else min(550, ideal_w))
             h = int(doc.size().height()) + 40            # + padding (15 top and bottom) + border
 
-            self.panel.result_area.setFixedHeight(min(500, max(80, h)))
+            cap = self.panel.COMPACT_ANSWER if self.panel._minimal else 500
+            self.panel.result_area.setFixedHeight(min(cap, max(48 if self.panel._minimal else 80, h)))
             self.panel.result_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         else:
             self.panel.result_area.setFixedHeight(0)
@@ -3958,7 +4025,10 @@ class FlexieUI(QWidget):
         # 3. Smooth resize the panel horizontally and vertically
         m = self.panel.main_layout.contentsMargins()
         self.panel.setFixedHeight(hint.height() + m.top() + m.bottom())
-        self.panel.setFixedWidth(max(460, max(hint.width(), body_w) + m.left() + m.right()))
+        if self.panel._minimal:
+            self.panel.setFixedWidth(self.panel.COMPACT_WIDTH)
+        else:
+            self.panel.setFixedWidth(max(460, max(hint.width(), body_w) + m.left() + m.right()))
         if not getattr(self, "_reflow_again", False):     # the width only settles after the resize above: measure once more
             self._reflow_again = True
             QTimer.singleShot(120, lambda: (self._reflow_ui(), setattr(self, "_reflow_again", False)))
@@ -4013,7 +4083,7 @@ class FlexieUI(QWidget):
             if self.panel.isVisible():
                 self.panel.hide_animated()
             else:
-                self.panel.set_minimal_mode(False) # FULL MODE ON ORB CLICK
+                self.panel.set_minimal_mode(str(self._ui_settings.value("compact", "true")) != "false")
                 self.panel.show_animated(self.pos() + QPoint(290, -100))
                 self._reflow_ui()
         event.accept()

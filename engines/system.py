@@ -2,6 +2,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 from ctypes import POINTER, cast
 
 import psutil
@@ -16,13 +17,33 @@ except Exception as _e:
     logging.debug("[engines/system.py] pycaw/comtypes unavailable (Windows audio control disabled): %s", _e)
     CLSCTX_ALL = AudioUtilities = IAudioEndpointVolume = None
 
-try:
-    import screen_brightness_control as sbc
-except Exception as _e:
-    logging.debug("[engines/system.py:6] screen_brightness_control unavailable: %s", _e)
-    sbc = None
 from utils.helpers import is_online
 from utils.lazy import LazyModule
+
+# Imported on first brightness use, never at start-up: importing it asks Windows (WMI) for the platform, and a stuck WMI
+# service then froze every import of this module, and with it the router and the whole start-up.
+sbc = LazyModule("screen_brightness_control")
+BRIGHTNESS_TIMEOUT = 6.0            # seconds a brightness call may take before it is reported as not available
+
+
+def _bounded(fn, timeout: float | None = None):
+    """Run ``fn`` on a helper thread for at most ``timeout`` seconds (WMI can hang for ever). Raises TimeoutError."""
+    box: dict = {}
+
+    def work():
+        try:
+            box["value"] = fn()
+        except Exception as e:  # noqa: BLE001 - handed to the caller below
+            box["error"] = e
+    t = threading.Thread(target=work, daemon=True, name="flexie-brightness")
+    t.start()
+    t.join(BRIGHTNESS_TIMEOUT if timeout is None else timeout)
+    if t.is_alive():
+        raise TimeoutError("Windows did not answer (its WMI service may be stuck)")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
 
 pyautogui = LazyModule("pyautogui")  # imported on first use; falsy if unavailable
 
@@ -120,7 +141,7 @@ class SystemCtrl:
     def get_brightness():
         """Current screen brightness 0-100, or None when the display doesn't support it (desktop monitors often don't)."""
         try:
-            value = sbc.get_brightness()
+            value = _bounded(lambda: sbc.get_brightness())
             value = value[0] if isinstance(value, (list, tuple)) else value
             return int(value)
         except Exception as _e:
@@ -130,7 +151,7 @@ class SystemCtrl:
     @staticmethod
     def set_brightness(v):
         try:
-            sbc.set_brightness(v)
+            _bounded(lambda: sbc.set_brightness(v))
         except Exception as _e:
             logging.debug("[engines/system.py:61] Swallowed exception: %s: %s", type(_e).__name__, _e)
             pass

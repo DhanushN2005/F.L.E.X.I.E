@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
@@ -40,6 +41,7 @@ class FileManager:
         self.last_candidates: list[str] = []
         self.last_opened_path = None
         self.last_created_path = None
+        self.last_rename = None
         self._index_obj = get_shared_index()
         self._index_obj.refresh_async()
 
@@ -73,7 +75,7 @@ class FileManager:
         if is_run and path.lower().endswith((".exe", ".bat", ".cmd", ".ps1")):
             subprocess.Popen([path], shell=False)
         elif is_run and path.lower().endswith(".py"):
-            subprocess.Popen(["python", path], shell=False)
+            subprocess.Popen([sys.executable or "python", path], shell=False)
         else:
             os.startfile(path)
 
@@ -115,7 +117,8 @@ class FileManager:
                 if os.path.isdir(entry_path):
                     entry_clean = entry.lower().replace("_", "").replace(" ", "").replace("-", "")
                     q_clean = clean_q.replace("_", "").replace(" ", "").replace("-", "")
-                    if q_clean and (q_clean in entry_clean or entry_clean in q_clean):
+                    if q_clean == entry_clean or (q_clean and q not in Config.APPS and (        # "open notepad" is the app
+                            q_clean in entry_clean or (len(entry_clean) > 2 and entry_clean in q_clean))):
                         try:
                             if target_path:
                                 self._launch_path(entry_path, is_run)
@@ -243,13 +246,16 @@ class FileManager:
     def create_folder(self, cmd: str) -> str:
         loc = Config.FOLDER_SHORTCUTS.get("desktop", Config.USER_HOME)
         cmd_lower = cmd.lower()
-        for n, p in Config.FOLDER_SHORTCUTS.items():
-            if f"in {n}" in cmd_lower or f"on {n}" in cmd_lower or f"at {n}" in cmd_lower or f"inside {n}" in cmd_lower or n in cmd_lower:
-                loc = p
+        # a place said with in / on / at wins; a bare word counts only outside the name ("a folder called music" is no place)
+        unnamed = re.split(r"\b(?:named|called)\b", cmd_lower)[0]
+        for said in (r"\b(?:in|on|at|inside)\s+(?:the\s+|my\s+)?{}\b", r"\b{}\b"):
+            hit = next((p for n, p in Config.FOLDER_SHORTCUTS.items()
+                        if re.search(said.format(re.escape(n)), cmd_lower if "in|on" in said else unnamed)), None)
+            if hit:
+                loc = hit
                 break
 
         # Dynamic Drive Detection (e.g., 'e drive', 'drive e', or 'e:\')
-        import re
         drive_match = re.search(r"\b(?:([a-zA-Z])\s+drive|drive\s+([a-zA-Z]))\b", cmd, re.IGNORECASE)
         if drive_match:
             drive_let = drive_match.group(1) or drive_match.group(2)
@@ -315,73 +321,90 @@ class FileManager:
                 time.sleep(0.2)
         return path
 
-    def create_document(self, cmd: str, content: str = "", target_dir: str = None) -> str:
-        """Creates a document with intelligent naming, extension detection, and strict verification."""
+    def create_document(self, cmd: str, content: str = "", target_dir: str = None, on_exists=None) -> str:
+        """Create a text document with exactly the name and in the folder the user said.
+
+        ``on_exists(path)`` answers "replace", "keep" or "cancel" when the name is taken; without it both are kept.
+        A replaced file is copied to Flexie's backup folder first.
+        """
+        from core.security.file_policy import denied_reason
+        from utils import file_names
+        self.last_created_path = None
+        wanted, fmt = file_names.wanted_name(cmd)
+        place = file_names.without_name(cmd, wanted)          # "music ideas.txt on desktop" goes to the desktop
         loc = target_dir or Config.FOLDER_SHORTCUTS.get("desktop", Config.USER_HOME)
 
-        # 3. Handle Location
-        cmd_l_loc = cmd.lower()
-        for n, p in Config.FOLDER_SHORTCUTS.items():
-            if f"in {n}" in cmd_l_loc or f"on {n}" in cmd_l_loc or f"at {n}" in cmd_l_loc or f"inside {n}" in cmd_l_loc or n in cmd_l_loc:
-                loc = p
-                break
+        # 1. Where
+        named = file_names.wanted_folder(place, Config.FOLDER_SHORTCUTS)
+        if named:
+            loc = Config.FOLDER_SHORTCUTS[named]
+        drive = re.search(r"\b(?:([a-zA-Z])\s+drive|drive\s+([a-zA-Z]))\b", place, re.IGNORECASE)
+        if drive:
+            loc = f"{(drive.group(1) or drive.group(2)).upper()}:\\"
+        absolute = re.search(r"([a-zA-Z]:\\[^\"<>|?*\n]*)", cmd)
+        if absolute:
+            full = absolute.group(1).strip().rstrip("'.,;")
+            tail = re.match(r"(.+\\)([^\\]*?\.[A-Za-z0-9]{1,10})(?=$|\s)", full)
+            if tail:                                          # "C:\\work\\a.txt" names the file too
+                loc, wanted = tail.group(1), tail.group(2)
+            else:
+                loc = full.split(" ")[0] if not os.path.isdir(full) else full
+        loc = os.path.abspath(loc)
 
-        # Dynamic Drive Detection
-        import re
-        drive_match = re.search(r"\b(?:([a-zA-Z])\s+drive|drive\s+([a-zA-Z]))\b", cmd, re.IGNORECASE)
-        if drive_match:
-            drive_let = drive_match.group(1) or drive_match.group(2)
-            loc = f"{drive_let.upper()}:\\"
+        # 2. Which kind of file
+        words = place.lower()
+        ext = fmt or ".txt"
+        if not fmt:
+            for found, pattern in ((".html", r"\bhtml\b|\bweb\s*page|\b(?:landing|login|home)\s*page|\bwebsite\b"),
+                                   (".css", r"\bcss\b|\bstyle\s*sheet"), (".py", r"\bpython\b|\bpy\s+(?:file|script)\b"),
+                                   (".js", r"\bjavascript\b|\bjs\s+file\b"), (".json", r"\bjson\b"),
+                                   (".md", r"\bmarkdown\b|\bmd\b|\breadme\b")):
+                if re.search(pattern, words):
+                    ext = found
+                    break
+
+        # 3. What it is called
+        notes = []
+        if wanted:
+            name, changed = file_names.safe_name(wanted)
+            if changed:
+                notes.append(f"Windows does not allow the name '{wanted}'")
         else:
-            drive_match2 = re.search(r"\b([a-zA-Z]):\\", cmd, re.IGNORECASE)
-            if drive_match2:
-                loc = f"{drive_match2.group(1).upper()}:\\"
-
-        # Absolute path provided directly
-        absolute_match = re.search(r"([a-zA-Z]:\\[^\s\\]+)", cmd)
-        if absolute_match:
-            loc = absolute_match.group(1)
-            os.makedirs(loc, exist_ok=True)
-
-        # 1. Determine Extension (aware of all common file types)
-        ext = ".txt"  # default
-        cmd_l = cmd.lower()
-        if any(x in cmd_l for x in ["html", "web page", "webpage", "landing page", "login page", "website", "homepage", "home page"]):
-            ext = ".html"
-        elif any(x in cmd_l for x in ["css", "style sheet", "stylesheet"]):
-            ext = ".css"
-        elif "python" in cmd_l or "py file" in cmd_l or "py script" in cmd_l:
-            ext = ".py"
-        elif any(x in cmd_l for x in ["javascript", "js file"]):
-            ext = ".js"
-        elif "json" in cmd_l or "json file" in cmd_l:
-            ext = ".json"
-        elif any(x in cmd_l for x in ["markdown", "md file", " md ", " readme"]):
-            ext = ".md"
-
-        # 2. Extract Name
-        name = "new_file"
-        if "named" in cmd.lower():
-            name = cmd.lower().split("named")[-1].split("with")[0].strip()
-        elif "called" in cmd.lower():
-            name = cmd.lower().split("called")[-1].split("with")[0].strip()
-        elif "for" in cmd.lower() and ext == ".py":
-            # Extract purpose (e.g., "py file for odd or even" -> "odd_or_even")
-            name = cmd.lower().split("for")[-1].strip()
-        elif "about" in cmd.lower():
-            name = cmd.lower().split("about")[-1].strip()
-
-        # Clean name
-        import datetime
-        import time
-        timestamp = datetime.datetime.now().strftime("%H%M")
-        name = re.sub(r"[^\w\s-]", "", name).replace(" ", "_")
-        name = f"{name}_flexie({timestamp})"
-
-        if not name.endswith(ext):
+            topic = re.search(r"\babout\s+(.+)$", words) or (re.search(r"\bfor\s+(.+)$", words) if ext == ".py" else None)
+            text = re.sub(r"\s+(?:in|on|at|inside|to)\s+(?:the\s+|my\s+)?(?:downloads?|desktop|documents?)\b.*$", "",
+                          topic.group(1)) if topic else ""
+            name = re.sub(r"[^\w\s-]", "", text).strip().replace(" ", "_")[:80] or "new_file"
+        has_ext = os.path.splitext(name)[1].lower()
+        if not re.fullmatch(r"\.[a-z][a-z0-9]{0,7}", has_ext) and not re.fullmatch(r"\.[a-z]\w*", name, re.I):
             name += ext
+            has_ext = ext
+        if has_ext in file_names.BINARY_EXTS:                 # plain text under .pdf / .docx is a file no app can open
+            name = os.path.splitext(name)[0] + ".txt"
+            notes.append(f"I can only write text here, not a real {has_ext} file")
+        path = os.path.join(loc, name)
+        why = denied_reason(os.path.realpath(path), "write")
+        if why:
+            return f"I did not create {name}: that is a protected place or name ({why})."
+        try:
+            os.makedirs(loc, exist_ok=True)
+        except OSError as e:
+            return f"I did not create {name}: I can't use the folder {loc} ({e.strerror or e})."
 
-        path = self._unique_path(os.path.join(loc, name))
+        # 4. The name is taken
+        backup = ""
+        if os.path.exists(path):
+            if os.path.isfile(path) and self._same_text(path, content):
+                self.last_created_path = path
+                return f"{name} is already in {os.path.basename(loc) or loc} with exactly this content, so I kept it."
+            choice = "replace" if file_names.says_replace(place) else (on_exists(path) if on_exists else "keep")
+            if choice == "cancel":
+                return f"Okay, I left {name} as it was and saved nothing."
+            if choice == "replace" and os.path.isfile(path):
+                backup = self._backup(path)
+                if not backup:                                # no backup, no overwrite
+                    notes.append(f"I could not back up the old {name}, so I kept both")
+            if not backup:
+                path = self._unique_path(path)
         name = os.path.basename(path)
 
         # Priority 1: Execution verification and self-healing loop
@@ -389,17 +412,21 @@ class FileManager:
         err_msg = ""
         for _ in range(2):
             try:
-                with open(path, "w", encoding="utf-8") as f:
+                # written beside the target and moved over it, so a failure never leaves half a file
+                tmp = f"{path}.flexie-tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
                     f.write(content)
-
-                # Verification Check: file exists on disk and is non-empty (if content was provided)
-                if os.path.exists(path):
-                    if len(content) == 0 or os.path.getsize(path) > 0:
-                        success = True
-                        break
+                os.replace(tmp, path)
+                if self._same_text(path, content):            # read back: this is what "created" means
+                    success = True
+                    break
             except Exception as write_err:
                 logging.debug("[engines/files.py:258] Swallowed exception: %s: %s", type(write_err).__name__, write_err)
                 err_msg = str(write_err)
+                try:
+                    os.remove(f"{path}.flexie-tmp")
+                except OSError:
+                    pass
                 time.sleep(0.3)
 
         if success:
@@ -407,14 +434,21 @@ class FileManager:
             self._cache_set(name.lower(), path)
             self.last_created_path = path
 
-            # Automatically open the newly created document!
+            # Show the new document. A script is opened for editing: "opening" a .bat or .js would RUN it.
             try:
-                os.startfile(path)
+                if os.path.splitext(path)[1].lower() in file_names.RUNS_WHEN_OPENED:
+                    os.startfile(path, "edit")
+                else:
+                    os.startfile(path)
             except Exception as open_err:
                 logging.debug("[engines/files.py:270] Swallowed exception: %s: %s", type(open_err).__name__, open_err)
                 pass
 
-            return f"Created document '{name}' at {os.path.basename(loc)}."
+            said = f"Created document '{name}' at {os.path.basename(loc) or loc}."
+            if backup:
+                said = f"Replaced '{name}' at {os.path.basename(loc) or loc}. The old one is saved at {backup}."
+            return said + "".join(f" {n[0].upper()}{n[1:]}, so the name is '{name}'." if "allow" in n or "real" in n
+                                  else f" {n}." for n in notes)
         else:
             # Priority 6: Recovery self-healing clipboard fallback
             self.last_created_path = None
@@ -615,6 +649,7 @@ class FileManager:
             return f"Rename failed: '{new_name}' already exists."
         try:
             os.rename(path, new_path)
+            self.last_rename = (path, new_path)
             with self._cache_lock:
                 self._cache.clear()
             return f"Successfully renamed '{os.path.basename(path)}' to '{new_name}'."
@@ -678,6 +713,29 @@ class FileManager:
 
     # ------------------------------------------------------------------ save (EN-23)
     @staticmethod
+    def _same_text(path: str, content: str) -> bool:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read(len(content) + 2) == content.replace("\r\n", "\n").replace("\r", "\n")
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    @staticmethod
+    def _backup(path: str) -> str:
+        """Copy a file about to be replaced into Flexie's own data folder. "" = could not."""
+        try:
+            from utils.paths import data_file
+            folder = data_file("replaced_files")
+            os.makedirs(folder, exist_ok=True)
+            base, ext = os.path.splitext(os.path.basename(path))
+            copy = FileManager._unique_path(os.path.join(folder, f"{base} {time.strftime('%Y-%m-%d %H%M%S')}{ext}"))
+            shutil.copy2(path, copy)
+            return copy
+        except OSError as e:
+            logging.warning("backup of %s failed: %s", path, e)
+            return ""
+
+    @staticmethod
     def _unique_path(path: str) -> str:
         if not os.path.exists(path):
             return path
@@ -694,7 +752,9 @@ class FileManager:
         if not is_basename_safe(clean_name):
             return "Save failed: Invalid or unsafe filename."
         loc = Config.FOLDER_SHORTCUTS.get("documents", Config.USER_HOME)
-        if not clean_name.endswith((".txt", ".md", ".py", ".js")):
+        from utils.file_names import BINARY_EXTS
+        ext = os.path.splitext(clean_name)[1].lower()
+        if not re.fullmatch(r"\.[a-z][a-z0-9]{0,7}", ext) or ext in BINARY_EXTS:      # "page.html" stays page.html
             clean_name += ".txt"
 
         path = self._unique_path(os.path.join(loc, clean_name))

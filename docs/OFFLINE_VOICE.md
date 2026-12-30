@@ -44,3 +44,9 @@ is not installed, the chain is the same as before.
 
 The whisper model downloads into the Hugging Face cache the first time it is used, and that needs internet.
 `python -m core.doctor` shows the "Offline speech-to-text" and "Offline voice" checks.
+
+## Echo cancelling
+
+With `FLEXIE_VOICE_BARGE_IN=1` Flexie listens while it speaks, and with `FLEXIE_ECHO_CANCEL=1` it first removes its own
+voice from the microphone (`interface/echo.py`, WebRTC AEC3, `pip install pywebrtc-audio`). Both are off by default.
+Check it with your speakers and microphone: `python -m tools.echo_test`.

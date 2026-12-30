@@ -94,7 +94,8 @@ CANONICAL_EXAMPLES = (
     "open chrome", "close chrome", "play despacito on youtube", "search the web for solar panel prices",
     "volume up", "set volume to 40", "mute", "increase brightness", "take a screenshot", "check my mail",
     "read my latest email", "summarize my latest mail", "weather tomorrow", "set a reminder to call mom at 5 pm",
-    "take a note buy milk", "delete the file report.txt", "system status", "build a todo web app", "lock the screen",
+    "take a note buy milk", "delete the file report.txt", "rename a.txt to b.txt", "save this as notes.txt in downloads",
+    "open test5.html in edge", "search for cats in firefox", "system status", "build a todo web app", "lock the screen",
 )
 _FAIL_STATUSES = {"blocked", "failed"}
 
@@ -117,10 +118,15 @@ def _run_command(orch, args: dict) -> ToolResult:
                                  "user yourself with {\"final\": ...}.", no_effect=True)
     from core.agent.catalogue import needs_confirmation
     force = needs_confirmation(intent)             # irreversible or sends words to someone: the user must say confirm
+    if not force and (args.get("ask_first") is True or getattr(orch, "agent_ask_first", False) is True):
+        from core.agent.catalogue import Effect, effect_of
+        force = effect_of(intent) != Effect.READ   # "... but show me first": every change waits for the user's yes
     if force:
         from core.agent.injection import TAINT_REFUSAL, refuse_when_tainted
         if refuse_when_tainted(orch):               # untrusted content tried to steer this run: no send/delete/spend
             return ToolResult(False, TAINT_REFUSAL, no_effect=True)
+    # Inside a routine nobody is there to answer: the controller refuses what needs an OK instead of asking.
+    source = "macro" if getattr(orch, "ui_step_source", "user") == "macro" else "agent"
     captured: list[str] = []
     orch._agent_capture = captured
     # The command was written by the model: any URL it makes Flexie open gets the SSRF guard (core/security/ssrf.py),
@@ -133,12 +139,12 @@ def _run_command(orch, args: dict) -> ToolResult:
         if ctl is not None and hasattr(ctl, "execute"):
             if force:
                 ctl._force_confirm_next = True
-            status = ctl.execute(cmd, is_subcommand=True, silent=False, source="agent", depth=1)
+            status = ctl.execute(cmd, is_subcommand=True, silent=False, source=source, depth=1)
         else:
             if force:
                 return ToolResult(False, "this action needs the user's confirmation and no confirmation gate is available",
                                   no_effect=True)
-            status = orch.handle_command(cmd, is_subcommand=True, silent=False, source="agent", depth=1)
+            status = orch.handle_command(cmd, is_subcommand=True, silent=False, source=source, depth=1)
     except Exception as e:  # noqa: BLE001
         logger.warning("run_command(%r) failed: %s", cmd, e)
         return ToolResult(False, f"the command raised an error: {type(e).__name__}: {e}")
@@ -148,6 +154,9 @@ def _run_command(orch, args: dict) -> ToolResult:
         if force and ctl_ref(orch) is not None:
             ctl_ref(orch)._force_confirm_next = False     # never leaks into the next, unrelated command
     said = _shorten(" ".join(captured), 1200)
+    if status == "blocked" and source == "macro":
+        orch.ui_step_refused = True
+        return ToolResult(False, "not done: that needs the user's OK, which a routine never asks for", stop=True)
     if status == "awaiting_confirmation":
         return ToolResult(True, "Flexie asked the user to confirm this action; wait for their answer.", stop=True)
     if status == "delegated":
@@ -287,6 +296,16 @@ def _waiting_for(orch, args: dict) -> ToolResult:
     return ToolResult(True, "; ".join(f"{p.kind}: {p.asked} ({int(p.expires_in)} s left)" for p in found))
 
 
+def _plan_task(orch, args: dict) -> ToolResult:
+    from core import tasks
+    from core.agent.injection import TAINT_REFUSAL, refuse_when_tainted
+    if refuse_when_tainted(orch):
+        return ToolResult(False, TAINT_REFUSAL, no_effect=True)
+    if tasks.mode() != "on" or not tasks.handle(orch, args["request"], ask_first=getattr(orch, "agent_ask_first", False) is True):
+        return ToolResult(False, "that is one plain command: use the other tools", no_effect=True)
+    return ToolResult(True, "the task ran and its result was told to the user", stop=True)
+
+
 def build_tools() -> dict[str, Tool]:
     """The tool catalogue. A function so tests (and later plugins) can extend or replace it."""
     S, I, B, L = "string", "integer", "boolean", "list"  # noqa: E741
@@ -295,7 +314,10 @@ def build_tools() -> dict[str, Tool]:
              "Run ONE canonical Flexie command (apps, files, music, volume, brightness, screenshot, web search, weather, "
              "reminders, building a project...). Examples: " + "; ".join(f'"{e}"' for e in CANONICAL_EXAMPLES) + ". "
              "Rewrite the user's wish into this plain form. Output is spoken to the user by Flexie itself.",
-             {"command": {"type": S, "required": True, "description": "one short canonical command"}}, _run_command, "command"),
+             {"command": {"type": S, "required": True, "description": "one short canonical command"},
+              "ask_first": {"type": B, "description": "true when the user, in any words or language, wants to see, check or "
+                            "approve before it happens, or when it depends on a condition you have not checked"}},
+             _run_command, "command"),
         Tool("mail_search",
              "Search the user's mail. folder: inbox, sent or all. Use sender for who it is from, to for who it was sent to, "
              "query for words, days for recency. Returns cleaned content, newest first.",
@@ -320,4 +342,9 @@ def build_tools() -> dict[str, Tool]:
         Tool("waiting_for", "What Flexie is currently waiting for the user to answer (a confirmation, a draft to send, a question).",
              {}, _waiting_for, "read"),
     ]
+    from core.agent import pc_tools  # typed file, folder and app tools (imported late: it uses this module)
+    tools[1:1] = pc_tools.tools()
+    tools.append(Tool("plan_task", "Hand over a request that needs SEVERAL linked steps (results used by a later step, something for "
+                      "every file, a condition, a later time). Give the user's whole request, unchanged.",
+                      {"request": {"type": S, "required": True}}, _plan_task, "command"))
     return {t.name: t for t in tools}

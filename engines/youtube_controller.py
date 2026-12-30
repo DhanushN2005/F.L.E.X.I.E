@@ -1,4 +1,6 @@
+import json
 import logging
+import re
 import threading
 import time
 
@@ -8,6 +10,23 @@ from engines.browser import BrowserEngine
 def prewarm_enabled() -> bool:
     import os
     return os.getenv("FLEXIE_PREWARM_BROWSER", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+_RESULT = re.compile(r'"videoRenderer":\{"videoId":"([\w-]{11})".*?"title":\{"runs":\[\{"text":("(?:[^"\\]|\\.)*")', re.S)
+
+
+def first_result(html: str) -> tuple[str, str]:
+    """(video id, title) of the first real search result: both from the same entry, so the name said is the video opened."""
+    m = _RESULT.search(html)
+    if m:
+        return m[1], json.loads(m[2])
+    m = re.search(r"watch\?v=([\w-]{11})", html)
+    return (m[1], "") if m else ("", "")
+
+
+def short_title(title: str) -> str:
+    title = title.split("|")[0].strip()
+    return title if len(title) <= 40 else title[:40].rsplit(" ", 1)[0]
 
 
 class YouTubeController(BrowserEngine):
@@ -75,7 +94,6 @@ class YouTubeController(BrowserEngine):
         self.last_query = query
 
         try:
-            import re
             import urllib.parse
             import urllib.request
             url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(query)}"
@@ -83,20 +101,15 @@ class YouTubeController(BrowserEngine):
             try:
                 with urllib.request.urlopen(req, timeout=5) as response:
                     html = response.read().decode("utf-8", errors="ignore")
-                    video_ids = re.findall(r"watch\?v=([a-zA-Z0-9_-]{11})", html)
-                    if video_ids:
-                        vid = video_ids[0]
-                        title = query
-                        m = re.search(r'"title":\{"runs":\[\{"text":"(.*?)"\}\]', html)
-                        if m:
-                            title = m.group(1).split("|")[0].strip()
-                            if len(title) > 40:
-                                title = title[:40].rsplit(" ", 1)[0]
-                        self.last_video_title = title
-                        self.navigate(f"https://www.youtube.com/watch?v={vid}")
+                    vid, title = first_result(html)
+                    if vid:
+                        title = short_title(title or query)
+                        went = self.navigate(f"https://www.youtube.com/watch?v={vid}")
                         if not self.page:
                             return "Browser page is closed or not available."
-                        return f"Now playing {title} on YouTube."
+                        if not str(went).startswith("Navigated"):
+                            return str(went)
+                        return self._playing(title)
             except Exception as e:
                 logging.warning("Fast path failed, falling back to slow navigation: %s", e)
 
@@ -118,17 +131,30 @@ class YouTubeController(BrowserEngine):
 
             video = self.page.query_selector(video_selector)
             if video:
-                full_title = video.inner_text().strip()
-                short_title = full_title.split("|")[0].strip()
-                if len(short_title) > 40:
-                    short_title = short_title[:40].rsplit(" ", 1)[0]
-                self.last_video_title = short_title
+                title = short_title(video.inner_text())
                 video.click()
-                return f"Now playing {short_title} on YouTube."
+                return self._playing(title)
             return "Found the results but couldn't click the video."
         except Exception as e:
             logging.debug("[youtube_controller] play error: %s: %s", type(e).__name__, e)
             return f"YouTube play error: {e}"
+
+    def _playing(self, title: str, wait: float = 6.0) -> str:
+        """Say "Now playing" only when the player really runs (Chrome may block autoplay, a video may be unavailable)."""
+        self.last_video_title = title
+        end = time.monotonic() + wait
+        while True:
+            try:
+                state = self.page.evaluate("() => { const v = document.querySelector('video'); if (!v) return 'none';"
+                                           " if (v.paused) { v.play().catch(() => {}); return 'paused'; } return 'playing'; }")
+            except Exception as e:  # noqa: BLE001 - the page is still loading
+                logging.debug("[youtube_controller] player not ready: %s", e)
+                state = "none"
+            if state == "playing":
+                return f"Now playing {title} on YouTube."
+            if time.monotonic() >= end:
+                return f"I opened {title} on YouTube, but it has not started playing. It may need a click on the page."
+            time.sleep(0.3)
 
     def skip_ad(self) -> str:
         return self._run(self._skip_ad_impl)
@@ -190,9 +216,12 @@ class YouTubeController(BrowserEngine):
             elif action == "next":
                 self.page.keyboard.press("Shift+N")
                 return "Playing next."
-            elif action == "mute":
-                self.page.keyboard.press("m")
-                return "Muted."
+            elif action in ("mute", "unmute"):                     # the "m" key toggles, so "mute" twice would unmute
+                done = self.page.evaluate("(m) => { const v = document.querySelector('video'); if (!v) return null;"
+                                          " v.muted = m; return v.muted; }", action == "mute")
+                if done is None:
+                    return "I can't find a video on this page."
+                return "Muted." if done else "Sound is back on."
             elif action == "fullscreen":
                 self.page.keyboard.press("f")
                 return "Toggled fullscreen."

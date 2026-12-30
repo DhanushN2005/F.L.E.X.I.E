@@ -8,6 +8,7 @@ import threading
 
 from dotenv import load_dotenv
 
+from utils.known_folders import folder as known_folder
 from utils.paths import data_file
 
 # Load .env file from project root. override=False: real environment variables win
@@ -132,7 +133,7 @@ def _env_path() -> str:
 # Explicit allowlist of .env keys that may be written programmatically.
 # Custom providers are covered by the bounded *_API_KEY / *_MODEL patterns.
 _KNOWN_ENV_KEYS = {
-    "ACTIVE_PROVIDER", "OLLAMA_URL", "OLLAMA_MODEL",
+    "ACTIVE_PROVIDER", "FLEXIE_AI_ORDER", "OLLAMA_URL", "OLLAMA_MODEL",
     "FLEXIE_EMAIL", "FLEXIE_PASS", "LOG_FILE",
     "FLEXIE_VOICE", "FLEXIE_TTS_MODE", "FLEXIE_MODE", "FLEXIE_VOICE_MUTED",
     "FLEXIE_CONVERSATION_HISTORY_TURNS", "FLEXIE_CONVERSATION_HISTORY_CHARS",
@@ -153,7 +154,7 @@ _KNOWN_ENV_KEYS = {
 }
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _CUSTOM_KEY_RES = (
-    re.compile(r"^[A-Z][A-Z0-9_]*_API_KEY$"),
+    re.compile(r"^[A-Z][A-Z0-9_]*_API_KEY(?:_\d{1,2})?$"),       # GROQ_API_KEY, GROQ_API_KEY_2, ... (core/key_router.py)
     re.compile(r"^[A-Z][A-Z0-9_]*_MODEL$"),
 )
 
@@ -322,7 +323,7 @@ class Config:
     JOB_TOKEN_BUDGET = _env_number("FLEXIE_JOB_TOKEN_BUDGET", 150000, int)   # a 6-file app + tests + repairs needs ~60-100k
     ARTIFACT_SOURCE_CHARS = _env_number("FLEXIE_ARTIFACT_SOURCE_CHARS", 20000, int)
     VOICE_LISTEN_TIMEOUT = _env_number("FLEXIE_VOICE_LISTEN_TIMEOUT", 7.0, float)
-    CODE_OUTPUT_DIR = os.getenv("FLEXIE_CODE_OUTPUT_DIR", os.path.join(os.path.expanduser("~"), "Downloads"))
+    CODE_OUTPUT_DIR = os.getenv("FLEXIE_CODE_OUTPUT_DIR", known_folder("downloads"))
     OPENAI_BRIDGE_ENABLED = _env_bool("FLEXIE_OPENAI_BRIDGE_ENABLED", False)
     OPENAI_BRIDGE_PORT = _env_number("FLEXIE_OPENAI_BRIDGE_PORT", 9899, int)
     CHEAP_FIRST_ENABLED = _env_bool("FLEXIE_CHEAP_FIRST_ENABLED", True)
@@ -366,7 +367,7 @@ class Config:
     # Per-provider models (hot-reloadable via set_model)
     GROQ_MODEL      = os.getenv("GROQ_MODEL", SUPPORTED_PROVIDERS["groq"]["default_model"])
     # Tried in order when the main Groq model is rate-limited or errors (limits are per model)
-    GROQ_FALLBACK_MODELS = tuple(m.strip() for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-120b").split(",") if m.strip())
+    GROQ_FALLBACK_MODELS = tuple(m.strip() for m in os.getenv("GROQ_FALLBACK_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b").split(",") if m.strip())
     GEMINI_MODEL    = os.getenv("GEMINI_MODEL", SUPPORTED_PROVIDERS["gemini"]["default_model"])
     # Groq legacy alias cleanup: replace decommissioned models with active default
     if GROQ_MODEL in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "llama-3.1-70b-versatile", "mixtral-8x7b-32768", "gemma2-9b-it", "openai/gpt-oss-20b"):
@@ -482,6 +483,7 @@ class Config:
         # Read raw file to know what is actually persisted vs lingering env
         file_data = _read_env_file()
         load_dotenv(_env_path(), override=False)
+        os.environ.update({k: v for k, v in file_data.items() if re.fullmatch(r"[A-Z]+_API_KEY_\d{1,2}", k)})
         for _pid, meta in SUPPORTED_PROVIDERS.items():
             # Key
             if meta["env"] in file_data:
@@ -612,6 +614,7 @@ class Config:
         "calculator":   "calc.exe",
         "cmd":          "cmd.exe",
         "task manager": "taskmgr.exe",
+        "volume mixer": "sndvol.exe",
         "word":         r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE",
         "excel":        r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE",
         "edge":         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -631,12 +634,12 @@ class Config:
     }
 
     FOLDER_SHORTCUTS: dict[str, str] = {
-        "desktop":   os.path.join(USER_HOME, "Desktop"),
-        "downloads": os.path.join(USER_HOME, "Downloads"),
-        "documents": os.path.join(USER_HOME, "Documents"),
-        "music":     os.path.join(USER_HOME, "Music"),
-        "pictures":  os.path.join(USER_HOME, "Pictures"),
-        "videos":    os.path.join(USER_HOME, "Videos"),
+        "desktop":   known_folder("desktop", USER_HOME),
+        "downloads": known_folder("downloads", USER_HOME),
+        "documents": known_folder("documents", USER_HOME),
+        "music":     known_folder("music", USER_HOME),
+        "pictures":  known_folder("pictures", USER_HOME),
+        "videos":    known_folder("videos", USER_HOME),
         "d drive":   "D:\\",
         "c drive":   "C:\\",
     }
