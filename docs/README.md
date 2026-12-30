@@ -3,6 +3,7 @@
 | Document | What it is |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Full system map, runtime flow diagrams, per-folder module diagrams and a file inventory (generated from the code by `python tools/gen_architecture.py`, plus hand-written flows in `tools/architecture_flows.md`) |
+| [REFERENCE.md](REFERENCE.md) | All settings, commands, REST API, dashboard, 3D, MCP and coding agents |
 | [README_FEATURES.md](README_FEATURES.md) | What Flexie can do, its limits and known failure points |
 | [FIX_CHECKLIST.md](FIX_CHECKLIST.md) | Item-by-item tracking of the fixes made after the module audit |
 | [MODULE_AUDIT_REPORT.md](MODULE_AUDIT_REPORT.md) | The original module-by-module audit (historical snapshot) |
