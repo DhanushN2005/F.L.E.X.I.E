@@ -173,21 +173,20 @@ class LLMProviderManager:
     # Default provider TEMPLATES — each manager gets its own copies (they carry mutable state).
     # Groq (fast+free) -> OpenAI -> DeepSeek -> Gemini -> Anthropic -> Mistral -> Ollama fallback handled in Brain
     DEFAULT_PROVIDERS = [
-        LLMProvider(name="groq", api_key_env="GROQ_API_KEY", model="qwen/qwen3.8-27b", priority=1, timeout=8.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
-        LLMProvider(name="openai", api_key_env="OPENAI_API_KEY", model="gpt-4o-mini", priority=2, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=True),
-        LLMProvider(name="deepseek", api_key_env="DEEPSEEK_API_KEY", model="deepseek-chat", priority=3, timeout=8.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
-        LLMProvider(name="gemini", api_key_env="GEMINI_API_KEY", model="gemini-flash-latest", priority=4, timeout=15.0, max_tokens=2048, supports_vision=True, supports_streaming=True),
-        LLMProvider(name="anthropic", api_key_env="ANTHROPIC_API_KEY", model="claude-haiku-5-5", priority=5, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=False),
-        LLMProvider(
-            name="mistral",
-            api_key_env="MISTRAL_API_KEY",
-            model="mistral-small-latest",
-            priority=6,
-            timeout=10.0,
-            max_tokens=2048,
-            supports_vision=False,
-            supports_streaming=True,
-        ),
+        LLMProvider(name="groq",       api_key_env="GROQ_API_KEY",       model="qwen/qwen3.8-27b", priority=1, timeout=8.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="openai",     api_key_env="OPENAI_API_KEY",     model="gpt-4o-mini", priority=2, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=True),
+        LLMProvider(name="deepseek",   api_key_env="DEEPSEEK_API_KEY",   model="deepseek-flash", priority=3, timeout=8.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="gemini",     api_key_env="GEMINI_API_KEY",     model="gemini-flash-latest", priority=4, timeout=15.0, max_tokens=2048, supports_vision=True, supports_streaming=True),
+        LLMProvider(name="anthropic",  api_key_env="ANTHROPIC_API_KEY",  model="claude-haiku-5-5", priority=5, timeout=8.0, max_tokens=2048, supports_vision=True, supports_streaming=False),
+        LLMProvider(name="mistral",    api_key_env="MISTRAL_API_KEY",    model="mistral-small-latest", priority=6, timeout=10.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="openrouter", api_key_env="OPENROUTER_API_KEY", model="google/gemma-4-31b-it:free", priority=7, timeout=12.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="nvidia",     api_key_env="NVIDIA_API_KEY",     model="nvidia/nemotron-3.5-lightning-30b-a3b", priority=8, timeout=12.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="cerebras",   api_key_env="CEREBRAS_API_KEY",   model="gpt-oss-120b", priority=9, timeout=8.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="sambanova",  api_key_env="SAMBANOVA_API_KEY",  model="gpt-oss-120b", priority=10, timeout=10.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="cloudflare", api_key_env="CLOUDFLARE_API_KEY", model="@cf/meta/llama-3.3-70b-instruct-fp8-fast", priority=11, timeout=12.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="cohere",     api_key_env="COHERE_API_KEY",     model="command-a-03-2025", priority=12, timeout=10.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="together",   api_key_env="TOGETHER_API_KEY",   model="zai-org/GLM-5.3-Flash", priority=13, timeout=10.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
+        LLMProvider(name="custom",     api_key_env="CUSTOM_AI_API_KEY",  model="gpt-4o-mini", priority=14, timeout=12.0, max_tokens=2048, supports_vision=False, supports_streaming=True),
     ]
 
     # Cooldown period after the circuit opens (seconds)
@@ -343,21 +342,12 @@ class LLMProviderManager:
         """Call a specific LLM provider."""
         if provider.name == "groq":
             return self._call_groq(provider, prompt, system_override, **kwargs)
-        elif provider.name == "openai":
-            return self._call_openai_compatible(provider, prompt, system_override, base_url=None, **kwargs)
-        elif provider.name == "deepseek":
-            return self._call_openai_compatible(provider, prompt, system_override, base_url="https://api.deepseek.com", **kwargs)
-        elif provider.name == "mistral":
-            return self._call_openai_compatible(provider, prompt, system_override, base_url="https://api.mistral.ai/v1", **kwargs)
-        elif provider.name == "together":
-            return self._call_openai_compatible(provider, prompt, system_override, base_url="https://api.together.xyz/v1", **kwargs)
         elif provider.name == "gemini":
             return self._call_gemini(provider, prompt, system_override, img_path, **kwargs)
         elif provider.name == "anthropic":
             return self._call_anthropic(provider, prompt, system_override, **kwargs)
-        else:
-            # Generic OpenAI-compatible fallback
-            return self._call_openai_compatible(provider, prompt, system_override, **kwargs)
+        base = Config.get_base_url(provider.name)
+        return self._call_openai_compatible(provider, prompt, system_override, base_url=base, **kwargs)
 
     @staticmethod
     def _messages(prompt: str, system_override: str | None, history=None):
@@ -433,17 +423,18 @@ class LLMProviderManager:
         return text
 
     def _call_openai_compatible(self, provider: LLMProvider, prompt: str, system_override: str | None = None, base_url: str | None = None, **kwargs) -> str:
-        """Call any OpenAI-compatible API (OpenAI, DeepSeek, Mistral, Together)."""
+        """Call any OpenAI-compatible API (OpenAI, DeepSeek, Mistral, OpenRouter, NVIDIA, Cerebras, SambaNova, Cloudflare, Together, Custom)."""
         client = self._client("openai", provider, base_url)
         messages = self._messages(prompt, system_override, kwargs.get("history"))
-        label = "deepseek" if "deepseek" in (base_url or "") else "mistral" if "mistral" in (base_url or "") else "openai"
+        label = provider.name or "openai"
+        limit = reply_options(label, provider.model, kwargs.get("max_tokens") or provider.max_tokens)
         with track_llm(label, provider.model, messages=messages) as call:
             resp = client.chat.completions.create(
                 model=provider.model,
                 messages=messages,
-                max_tokens=kwargs.get("max_tokens") or provider.max_tokens,
-                temperature=kwargs.get("temperature", provider.temperature),
                 timeout=provider.timeout,
+                **({} if "max_completion_tokens" in limit else {"temperature": kwargs.get("temperature", provider.temperature)}),
+                **limit,
             )
             text = resp.choices[0].message.content
             if not text or not text.strip():
@@ -512,3 +503,154 @@ class LLMProviderManager:
 
 # Module-level singleton
 provider_manager = LLMProviderManager()
+
+
+def reply_options(label: str, model: str, max_tokens: int | None) -> dict:
+    """The length limit, spelled as the provider wants it. Models that think do so inside that limit: with a short one
+    nothing was left for the answer (seen live: an empty reply), so they think briefly and get a little more room."""
+    model = model or ""
+    newer = label == "openai" and re.match(r"(?:gpt-[5-9]|o\d)", model) is not None     # these refuse "max_tokens"
+    name = "max_completion_tokens" if newer else "max_tokens"
+    out: dict = {} if max_tokens is None else {name: max_tokens}
+    if not max_tokens or max_tokens > 1000:
+        return out
+    if label in ("groq", "cerebras", "sambanova") and "gpt-oss" in model:
+        return {"extra_body": {"reasoning_effort": "low"}, name: max_tokens + 300}
+    if label == "deepseek":
+        return {"extra_body": {"thinking": {"type": "disabled"}}, **out}
+    if newer:
+        return {name: max_tokens + 300}
+    return out
+
+
+_NOT_CHAT = re.compile(r"whisper|orpheus|\btts\b|-tts|guard|embed|transcri|\basr\b|-asr|image|imagen|nano-banana|robotics|rerank|"
+                       r"moderation|nvclip|detector|gliner|-pii\b|riva-|calibration|decider|\bveo|lyria|omni-.*flash|computer-use|realtime|audio|dall-e|sora", re.I)
+MAX_LISTED = 600
+
+
+def _chat_models(names, presets: list[str]) -> list[str]:
+    """The models to offer: known good ones the provider still has first, then free ones, then the rest."""
+    live = [n for n in dict.fromkeys(names) if n and not _NOT_CHAT.search(n)]
+    if not live:
+        return list(presets)
+    known = [p for p in presets if p in live]
+    return list(dict.fromkeys([*known, *sorted(n for n in live if n.endswith(":free")), *live]))[:MAX_LISTED]
+
+
+def own_address(pid: str, base_url: str | None) -> bool:
+    """A saved key only ever goes to the address Flexie has for that provider. "Check models" and "Test" accept another
+    address, but then the key has to be typed with it."""
+    given = str(base_url or "").strip().rstrip("/")
+    return not given or given == str(Config.get_base_url(pid) or "").strip().rstrip("/")
+
+
+NEW_ADDRESS = "To try a different address, type the API key too. Saved keys are only sent to the saved address."
+
+
+def fetch_provider_models(
+    pid: str,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    key_slot: int = 1,
+    timeout: float = 10.0,
+) -> dict:
+    """Validate an API key against ``pid`` and list live models it unlocks.
+
+    Never echoes or logs the supplied key. Works with either a pasted temporary key
+    or an already-saved key at ``key_slot``.
+    """
+    from urllib.parse import urlparse
+
+    from core import key_router
+    from core.security.credential_stripper import strip as _strip
+    from utils.config import SUPPORTED_PROVIDERS
+
+    pid = str(pid or "").strip().lower()
+    t0 = time.monotonic()
+    out: dict = {"ok": False, "provider": pid, "models": [], "ms": 0, "error": "", "source": "live"}
+
+    if pid == "ollama":
+        try:
+            from core.settings_service import check_ollama
+            res = check_ollama(base_url or None, timeout=min(timeout, 6.0))
+            out["ok"] = bool(res.get("ok"))
+            out["models"] = [m["name"] for m in res.get("models", []) if m.get("name")]
+            out["error"] = res.get("error", "")
+            out["ms"] = round((time.monotonic() - t0) * 1000)
+            return out
+        except Exception as e:  # noqa: BLE001
+            out["error"] = _strip(str(e))[:180]
+            out["ms"] = round((time.monotonic() - t0) * 1000)
+            return out
+
+    meta = SUPPORTED_PROVIDERS.get(pid)
+    if meta is None:
+        out["error"] = f"Unknown provider: {pid}"
+        return out
+
+    if not (api_key or "").strip() and not own_address(pid, base_url):
+        out["error"] = NEW_ADDRESS
+        return out
+    key = (api_key or "").strip() or (key_router.slot_key(pid, int(key_slot or 1)) or "")
+    if not key:
+        out["error"] = "No API key provided or saved."
+        return out
+
+    if base_url is not None and str(base_url).strip():
+        resolved_base = str(base_url).strip().rstrip("/")
+        parsed = urlparse(resolved_base)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            out["error"] = "Base URL must be a valid http:// or https:// address."
+            return out
+    else:
+        resolved_base = Config.get_base_url(pid)
+
+    presets = list(meta.get("models", []))
+    try:
+        if pid == "gemini":
+            client = build_gemini_client(key, timeout=max(timeout, GEMINI_MIN_TIMEOUT))
+            if client is None:
+                out["error"] = "google-genai package is not installed."
+                return out
+            names: list[str] = []
+            for m in client.models.list():
+                raw_name = str(getattr(m, "name", "") or "")
+                short = raw_name.removeprefix("models/")
+                methods = getattr(m, "supported_generation_methods", None) or ()
+                if short and (not methods or "generateContent" in methods) and ("gemini" in short or "gemma" in short):
+                    names.append(short)
+            out["models"] = _chat_models(names, presets)
+            out["ok"] = True
+        elif pid == "anthropic":
+            import anthropic
+            cli = anthropic.Anthropic(api_key=key, max_retries=0, timeout=timeout)
+            try:
+                page = cli.models.list(limit=40)
+                names = [str(getattr(m, "id", "") or "") for m in getattr(page, "data", []) if getattr(m, "id", None)]
+            except Exception:
+                # Fallback lightweight verification for older SDKs without models.list
+                cli.messages.create(model=meta["default_model"], max_tokens=8, messages=[{"role": "user", "content": "OK"}])
+                names = []
+            out["models"] = _chat_models(names, presets)
+            out["ok"] = True
+        else:
+            from openai import OpenAI
+            if pid in ("cloudflare", "custom") and not resolved_base:
+                out["error"] = "Set a Base URL first (e.g. Cloudflare Workers AI URL or OpenAI-compatible URL)."
+                return out
+            kw: dict = {"api_key": key, "max_retries": 0, "timeout": timeout}
+            if resolved_base:
+                kw["base_url"] = resolved_base
+            cli = OpenAI(**kw)
+            page = cli.models.list()
+            names = sorted({str(getattr(m, "id", "") or "") for m in getattr(page, "data", []) if getattr(m, "id", None)})
+            if not names:
+                names = presets
+                out["source"] = "preset"
+            out["models"] = _chat_models(names, presets)
+            out["ok"] = True
+    except Exception as e:  # noqa: BLE001
+        msg = _strip(str(e)).splitlines()[0] if str(e) else type(e).__name__
+        out["error"] = msg[:200]
+    out["ms"] = round((time.monotonic() - t0) * 1000)
+    return out

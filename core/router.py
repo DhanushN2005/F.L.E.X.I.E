@@ -428,6 +428,11 @@ NL_OVERRIDES = [
     # **NEW: Web UI Activation** - MUST come before app_op "open" pattern
     (r"\b(open|start|activate|launch|show)\s+(?:the\s+|my\s+)?(?:web\s*(?:ui|dashboard|mode|interface)|ui\s+mode|"
      r"(?:flexie\s+)?dashboard)\b(?!\s+(?:file|report|image|picture|png|html|pdf))", "open_web_ui", 0.97),
+    # Only its name, or one of its pages: "web ui", "open settings in the web ui", "show my usage on the dashboard"
+    (r"^\s*(?:the\s+|my\s+)?(?:flexie(?:'s)?\s+)?web\s*(?:ui|dashboard|interface)\s*[.!?]*\s*$"
+     r"|\b(?:open|show|go\s+to|take\s+me\s+to|bring\s+up)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:ai\s+)?(?:settings?|providers?|models?|api\s+keys?|"
+     r"features?|builds?|memory|usage|costs?|routines?|timeline|3d\s+models?|appearance|behaviou?r|connection)\b[\w\s&>,]{0,30}?\s"
+     r"(?:in|on|of|from)\s+(?:the\s+|my\s+)?(?:flexie(?:'s)?\s+)?(?:web\s*(?:ui|dashboard|interface)|dashboard)\s*[.!?]*\s*$", "open_web_ui", 0.97),
     # Closing the web dashboard stops its bridge (it is not an app window to look for)
     (r"\b(?:close|stop|exit|quit|shut\s*down|turn\s+off|kill)\s+(?:the\s+)?(?:web\s*ui|web\s+dashboard|dashboard|web\s+interface|web\s+bridge)\b", "close_web_ui", 0.98),
 

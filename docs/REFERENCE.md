@@ -191,7 +191,7 @@ tell me binary search code and save to downloads  # single code_gen, not split
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | `""` / `gemini-flash-latest` | Gemini (vision + chat fallback). A retired or hanging model falls back to `gemini-flash-lite-latest`, `gemini-flash-latest`, then `gemini-3.8-flash` |
 | `OPENAI_API_KEY` etc. | `""` | OpenAI / DeepSeek / Mistral / Anthropic keys (each optional) |
 | `FLEXIE_LLM_REQUEST_TIMEOUT` | `7` s | Per-request provider timeout (Gemini is raised to ≥ 15 s) |
-| `FLEXIE_LOCAL_FIRST` | `1` | Try local Ollama before cloud providers |
+| `FLEXIE_LOCAL_FIRST` | `0` | `0`: the local model answers only when every online model is at its limit, or without internet. `1`: it answers first |
 | `FLEXIE_ENGINE` | `auto` | Preferred inference engine (`auto`, `ollama`, `brain`) |
 | `FLEXIE_OLLAMA_KEEP_ALIVE` | `2m` | How long Ollama keeps a model in memory after a call (Ollama's own default is 5m). Shorter frees RAM/VRAM sooner; the next call reloads it |
 | `FLEXIE_OLLAMA_THREADS` | half the cores (min 2) | CPU threads for local generation, so a local answer never pins every core. `0` lets Ollama decide |
@@ -473,8 +473,18 @@ step number. `FLEXIE_UI_BAR=off` hides the bar.
 **Screen pictures** (`core/ui/consent.py`). Flexie asks before the first one is sent. "stop sharing my screen" and "allow
 sharing my screen" change it.
 
+**An AI per kind of task** (dashboard > Settings > AI providers > "Open AI Provider & Feature Studio", `core/feature_ai.py`).
+Each kind of task can get its own provider, key and model. Without "strict", the usual order takes over when that AI is at its
+limit. When Flexie is set to use only Ollama, tasks given to an online AI stay on this PC. A saved key is only ever sent to
+the saved address of its provider.
+
+**When the local model stands in** (`core/ui/careful.py`). It only does so when every online model is at its limit, or there is
+no internet. It then does one action at a time, asks before it uses a control you did not mention or presses one again,
+and checks after each action whether anything is still missing. If an online model is free again within a few seconds,
+Flexie waits for it instead.
+
 **Practice test.** `python -m evals.ui_practice` runs 20 screen tasks with the real AI on test pages in a hidden browser. It
-uses your API keys. With `--screen` it uses a real Chrome window and your mouse. Every page keeps its own record, so a task
+uses your API keys. `--local` tests the local model alone. With `--screen` it uses a real Chrome window and your mouse. Every page keeps its own record, so a task
 passes only when it was really done.
 
 Settings: `FLEXIE_UI_SCREEN=off` (no screenshots, control lists only), `FLEXIE_UI_PRIVATE=1` /

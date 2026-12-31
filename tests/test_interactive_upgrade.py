@@ -393,10 +393,12 @@ def test_web_controls_have_real_names_states_and_option_texts(desk_page):
 
 
 def test_short_replies_from_thinking_models_get_room():
-    from core.brain import _brief_thinking
-    assert _brief_thinking("groq", "openai/gpt-oss-20b", 300) == {"extra_body": {"reasoning_effort": "low"}, "max_tokens": 600}
-    assert _brief_thinking("groq", "llama-3.3-70b", 300) == {} == _brief_thinking("groq", "openai/gpt-oss-20b", None)
-    assert _brief_thinking("openai", "gpt-oss-20b", 300) == {}
+    from core.llm_providers import reply_options
+    assert reply_options("groq", "openai/gpt-oss-20b", 300) == {"extra_body": {"reasoning_effort": "low"}, "max_tokens": 600}
+    assert reply_options("groq", "llama-3.3-70b", 300) == {"max_tokens": 300} and reply_options("groq", "openai/gpt-oss-20b", None) == {}
+    assert reply_options("openai", "gpt-4o-mini", 300) == {"max_tokens": 300}
+    assert reply_options("openai", "gpt-6-luna", 2000) == {"max_completion_tokens": 2000}        # newer ones refuse max_tokens
+    assert reply_options("deepseek", "deepseek-flash", 300)["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
 def test_a_change_too_small_for_the_picture_is_seen_in_the_control_list(monkeypatch):
@@ -461,3 +463,18 @@ def test_a_program_flexie_opened_is_not_flexies_own_window(monkeypatch):
     monkeypatch.setattr(psutil, "Process", lambda *a: types.SimpleNamespace(children=lambda recursive: kids))
     monkeypatch.setattr(uia, "_FLEXIE_PIDS", {})
     assert uia.flexie_pids() == {os.getpid(), 12}
+
+
+def test_the_short_local_limit_needs_an_online_model_to_take_over(monkeypatch):
+    import core.brain as bm
+    b = bm.Brain.__new__(bm.Brain)
+    b._cloud_providers = lambda: ["groq"]
+    monkeypatch.setattr(bm.Config, "LOCAL_JSON_TIMEOUT", 6.0, raising=False)
+    monkeypatch.setattr(bm.Config, "LOCAL_LLM_TIMEOUT", 30.0, raising=False)
+    monkeypatch.setattr(bm, "is_online", lambda: True)
+    assert (b._local_wait(True, "auto"), b._local_wait(False, "auto"), b._local_wait(True, "ollama")) == (6.0, 30.0, 30.0)
+    monkeypatch.setattr(bm, "is_online", lambda: False)
+    assert b._local_wait(True, "auto") == 30.0
+    monkeypatch.setattr(bm, "is_online", lambda: True)
+    b._cloud_providers = lambda: []
+    assert b._local_wait(True, "auto") == 30.0

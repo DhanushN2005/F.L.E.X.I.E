@@ -80,7 +80,8 @@ def _no_wait(monkeypatch):
     monkeypatch.setattr(loop, "SHORT_WAIT_SECONDS", 0.0)
 
 
-def test_busy_model_is_said_and_nothing_is_guessed():
+def test_busy_model_is_said_and_nothing_is_guessed(monkeypatch):
+    monkeypatch.setattr("core.inference.ollama.runs_on_gpu", lambda *a: False)       # also on a PC where Ollama runs
     o = _Orch()
     r = loop.run(o, "notepad open pannu", tools={})
     assert r.handled and r.status == "model_unavailable" and "did nothing" in o.spoken[0]

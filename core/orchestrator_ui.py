@@ -255,14 +255,69 @@ class UiMessages:
                                 self.send_to_ui("OLLAMA_STATUS", json.dumps({"ok": False, "models": [], "error": type(e).__name__}))
                         threading.Thread(target=_check, daemon=True, name="ollama-check").start()
                     elif msg.startswith("PROVIDER_TEST:"):
-                        # Dashboard "Test connection" on one AI provider: a tiny real request, timed, no fallback
-                        def _ptest(pid=msg.split(":", 1)[1].strip()[:30]):
+                        # Dashboard "Test connection" on one AI provider: string id or JSON {id, model, key_slot, api_key, base_url}
+                        def _ptest(raw_arg=msg.split(":", 1)[1].strip()):
+                            pid = raw_arg[:30]
+                            extra = {}
+                            if raw_arg.startswith("{"):
+                                try:
+                                    d = json.loads(raw_arg)
+                                    pid = str(d.get("id", ""))[:30]
+                                    extra = {
+                                        "model": d.get("model"),
+                                        "key_slot": d.get("key_slot"),
+                                        "api_key": d.get("api_key"),
+                                        "base_url": d.get("base_url"),
+                                    }
+                                except ValueError:
+                                    pass
                             try:
                                 from core.settings_service import test_provider
-                                self.send_to_ui("PROVIDER_TEST", json.dumps(test_provider(self.brain, pid)))
+                                self.send_to_ui("PROVIDER_TEST", json.dumps(test_provider(self.brain, pid, **extra)))
                             except Exception as e:  # noqa: BLE001
                                 self.send_to_ui("PROVIDER_TEST", json.dumps({"id": pid, "ok": False, "status": "failed", "error": type(e).__name__}))
                         threading.Thread(target=_ptest, daemon=True, name="provider-test").start()
+                    elif msg.startswith("AI_CHECK_MODELS:"):
+                        def _mcheck(raw_arg=msg.split(":", 1)[1].strip()):
+                            pid = ""
+                            try:
+                                d = json.loads(raw_arg)
+                                pid = str(d.get("id", ""))[:30]
+                                from core.settings_service import check_provider_models
+                                res = check_provider_models(
+                                    pid,
+                                    api_key=d.get("api_key"),
+                                    base_url=d.get("base_url"),
+                                    key_slot=int(d.get("key_slot") or 1),
+                                )
+                                self.send_to_ui("AI_MODELS_LIST", json.dumps(res))
+                            except Exception as e:  # noqa: BLE001
+                                self.send_to_ui("AI_MODELS_LIST", json.dumps({"ok": False, "provider": pid, "models": [], "error": type(e).__name__}))
+                        threading.Thread(target=_mcheck, daemon=True, name="ai-check-models").start()
+                    elif msg.startswith("FEATURE_AI_SAVE:"):
+                        try:
+                            from core.settings_service import apply as _apply_settings
+                            from core.settings_service import snapshot
+                            d = json.loads(msg.split(":", 1)[1])
+                            changed, problems = _apply_settings(d)
+                            if changed:
+                                self.brain.reload_providers()
+                            self.send_to_ui("FEATURE_AI_SAVED", json.dumps({"changed": changed, "problems": problems}))
+                            self.send_to_ui("SETTINGS", json.dumps(snapshot()))
+                        except Exception as e:  # noqa: BLE001
+                            self.send_to_ui("FEATURE_AI_SAVED", json.dumps({"changed": 0, "problems": [type(e).__name__]}))
+                    elif msg.startswith("FEATURE_AI_DELETE:"):
+                        try:
+                            from core import feature_ai
+                            from core.settings_service import snapshot
+                            fid = msg.split(":", 1)[1].strip()
+                            ok = feature_ai.delete_route(fid)
+                            if ok:
+                                self.brain.invalidate_cache()
+                            self.send_to_ui("FEATURE_AI_SAVED", json.dumps({"changed": 1 if ok else 0, "problems": [] if ok else ["route not found"]}))
+                            self.send_to_ui("SETTINGS", json.dumps(snapshot()))
+                        except Exception as e:  # noqa: BLE001
+                            self.send_to_ui("FEATURE_AI_SAVED", json.dumps({"changed": 0, "problems": [type(e).__name__]}))
                     elif msg.startswith("VOICE_MUTE:"):          # popup / dashboard: VOICE_MUTE:1, :0, :toggle, :1:300
                         parts = msg.split(":")[1:]
                         arg = parts[0].strip().lower()

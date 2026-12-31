@@ -64,7 +64,7 @@ _TABLE = (
     _c("dictation_mode", "type what the user says into the focused window", W, False, "start dictation"),
     _c("meeting_mode", "take meeting notes", W, False, "start meeting mode"),
     _c("mobile_mode", "start or stop the phone link", W, False, "mobile mode"),
-    _c("open_web_ui", "open the Flexie web dashboard", W, False, "open web ui"),
+    _c("open_web_ui", "open the Flexie web dashboard or a page of it: 'open web ui' + settings, ai providers, memory, usage, routines, builds", W, False, "open web ui"),
     _c("close_web_ui", "close the Flexie web dashboard", W, False, "close web ui"),
     _c("vision_mode", "describe or read the screen with a vision model", R, True, "start vision mode"),
     _c("vision_analyze", "look at the screen and describe or answer a question about it", R, True, "analyze my screen"),

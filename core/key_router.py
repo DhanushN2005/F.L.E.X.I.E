@@ -24,7 +24,10 @@ logger = logging.getLogger("Flexie.Keys")
 MAX_KEYS = 20
 REFUSED_REST = 3600.0
 LONGEST_REST = 3600.0
-DEFAULT_ORDER = ("groq", "openai", "deepseek", "mistral", "gemini", "anthropic")
+DEFAULT_ORDER = (
+    "groq", "openai", "deepseek", "mistral", "gemini", "anthropic",
+    "openrouter", "nvidia", "cerebras", "sambanova", "cloudflare", "cohere", "together", "custom",
+)
 _REFUSED = re.compile(r"invalid[ _]api[ _]key|api[ _]key not valid|API_KEY_INVALID|incorrect api key|api key (?:has )?expired|"
                       r"organization has been restricted", re.I)
 _ORG = re.compile(r"\borg_[A-Za-z0-9]+")
@@ -54,6 +57,17 @@ def slots(pid: str) -> list[tuple[int, str, str]]:
 
 def provider_keys(pid: str) -> list[str]:
     return [k for _n, _s, k in slots(pid)]
+
+
+def slot_key(pid: str, slot: int = 1) -> str | None:
+    """Return the key at 1-based ``slot`` (falls back to first available key if slot is missing)."""
+    found = slots(pid)
+    if not found:
+        return None
+    for n, _s, k in found:
+        if n == slot:
+            return k
+    return found[0][2]
 
 
 def adding(pid: str, key: str) -> dict[str, str]:

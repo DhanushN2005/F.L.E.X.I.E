@@ -2,6 +2,7 @@
 
   python -m evals.ui_practice                 # hidden browser: your screen, mouse and keyboard are not used
   python -m evals.ui_practice --only dead     # tasks whose name matches
+  python -m evals.ui_practice --local         # only the local Ollama model, no online AI
   python -m evals.ui_practice --screen        # a real Chrome window with an empty profile, real mouse and keyboard
 
 The real language model and the real interactive loop work on small web pages made for this test. Each page keeps its own
@@ -98,6 +99,22 @@ TASKS = [
 ]
 
 
+# What a user who gave the task would say yes to: words of the controls it needs, and whether pressing twice is right.
+WANTS = {"name": "name|save", "three-fields": "name|city|phone|save", "tick": "newsletter", "untick": "sound",
+         "dropdown": "colour", "two-changes": "colour|newsletter", "one-mug": "red", "two-mugs": "blue|again", "search": "search",
+         "bill": "bill", "dialog": "settings|size|apply", "chat": "send|enter|message", "remove": "ben",
+         "other-language": "newsletter", "dead-button": "refresh", "forgets-text": "nickname", "stuck-switch": "alarm",
+         "page-orders": "next"}
+
+
+def reasonable_answer(question: str, answer: bool, wants: str) -> bool:
+    """The test's user reads the question: yes only to what the task needs, never blindly."""
+    if "already pressed" in question and "again" not in wants:
+        return False
+    named = re.search(r"(?<!\w)'([^']+)'", question)
+    return bool(wants and re.search(wants, named.group(1) if named else question, re.I)) and answer is not False
+
+
 class Desk:
     """Serves the pages on this PC only and keeps the state the current page reports."""
 
@@ -189,12 +206,12 @@ def hide_from_the_desktop(page, mode, uia, screen, overlay) -> None:
 
 def make_orch(brain):
     o = types.SimpleNamespace(stop_event=threading.Event(), _barge_in=0, agent_pending=None, _agent_tainted=False,
-                              ui_mode=None, brain=brain, said=[], asked=[], answer=False, ui_steer=[],
+                              ui_mode=None, brain=brain, said=[], asked=[], answer=False, wants="", ui_steer=[],
                               ctx=types.SimpleNamespace(last_spoken=""))
     o.speak = lambda t, **k: o.said.append(str(t))
     o.send_to_ui = lambda *a, **k: None
     o.get_conversation_history = lambda **k: []
-    o.voice = types.SimpleNamespace(confirm=lambda q, *a, **k: o.asked.append(q) or o.answer)
+    o.voice = types.SimpleNamespace(confirm=lambda q, *a, **k: o.asked.append(q) or reasonable_answer(q, o.answer, o.wants))
 
     def interrupt(*a, **k):
         o._barge_in += 1
@@ -218,7 +235,8 @@ def run_all(orch, desk: Desk, open_page, tasks, verbose: bool, minutes: float = 
             break
         desk.state = {"log": []}
         open_page(desk.url + page)
-        orch.said, orch.asked, orch.answer = [], [], bool(opts.get("confirm"))
+        orch.said, orch.asked, orch.answer = [], [], opts.get("confirm", True)
+        orch.wants = WANTS.get(name, "")
         orch.agent_pending, orch._agent_tainted = None, False
         orch.ui_mode.update(snap=None, frame=None, seen=[], nochange=0)
         t0 = time.monotonic()
@@ -230,9 +248,9 @@ def run_all(orch, desk: Desk, open_page, tasks, verbose: bool, minutes: float = 
         ok, false_done = judge(desk.state, said, proof_of, opts)
         busy = status == "model_unavailable" or (status == "timeout" and "busy" in said)
         rows.append({"task": name, "ok": ok, "false_done": false_done, "no_model": busy, "status": status, "steps": steps[0],
-                     "seconds": round(time.monotonic() - t0, 1), "said": said, "state": desk.state})
+                     "seconds": round(time.monotonic() - t0, 1), "questions": list(orch.asked), "said": said, "state": desk.state})
         r = rows[-1]
-        print(f"{'NO AI' if busy else 'pass' if ok else 'FAIL'}  {name:15} {r['seconds']:5.1f}s {r['steps']} steps"
+        print(f"{'NO AI' if busy else 'pass' if ok else 'FAIL'}  {name:15} {r['seconds']:5.1f}s {r['steps']} steps, asked {len(orch.asked)}"
               + ("  FALSE DONE" if false_done else "") + (f"\n      said: {said[:200]}\n      page: {json.dumps(desk.state)[:200]}"
                                                          if verbose or not ok else ""), flush=True)
     return rows
@@ -242,15 +260,27 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--only", default="", help="regex on the task name")
     ap.add_argument("--screen", action="store_true", help="real Chrome window, real mouse and keyboard")
+    ap.add_argument("--local", action="store_true", help="only the local Ollama model, no online AI")
     ap.add_argument("--minutes", type=float, default=0, help="start no new task after this long")
     ap.add_argument("-v", action="store_true")
     a = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     os.environ["FLEXIE_UI_SCREEN"] = "off"               # never a picture of the screen
+    if a.local:                                          # before the settings are read: no online key exists for this run
+        for name in [n for n in os.environ if re.fullmatch(r"[A-Z]+_API_KEY(_\d+)?", n)] + [
+                f"{p}_API_KEY" for p in ("GROQ", "GEMINI", "OPENAI", "DEEPSEEK", "MISTRAL", "ANTHROPIC")]:
+            os.environ[name] = ""
+        os.environ.update(ACTIVE_PROVIDER="ollama", FLEXIE_NO_VAULT="1", FLEXIE_AGENT_LOCAL_FIRST="1")
     from core.brain import Brain
     from core.ui import mode, overlay, screen, uia
     tasks = [t for t in TASKS if re.search(a.only, t[0])]
     desk, orch = Desk(), make_orch(Brain())
+    if a.local:
+        orch.brain._wait_providers()
+        if orch.brain._cloud_providers():
+            raise SystemExit("an online provider is still set up, so this would not be a local test")
+        if not orch.brain._ollama_available():
+            raise SystemExit("Ollama is not running")
     rows: list[dict] = []
     try:
         if a.screen:

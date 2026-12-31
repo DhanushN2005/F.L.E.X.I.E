@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import re
@@ -251,27 +252,29 @@ def handle_conversational(orch, c):
     buffer = ""
     flush_count = 0
     broke_off = False
+    from core.feature_ai import feature_scope
     try:
-        for chunk in orch.brain.ask_stream(
-            c,
-            system_override=sys_p,
-            use_rag=False,
-            max_tokens=max_tokens,
-            history=history,
-        ):
-            chunks.append(chunk)
-            buffer += chunk
-            if undone:
-                continue
-            orch.send_to_ui("PARTIAL", buffer)
-            flush_count += 1
-            m = re.search(r'[.!?](\s+|$)', buffer)
-            if m and (len(buffer[:m.end()].strip().split()) >= 3 or flush_count >= 6):
-                sentence = buffer[:m.end()].strip()
-                if sentence:
-                    orch.speak(sentence, record_chat=False)
-                buffer = buffer[m.end():]
-                flush_count = 0
+        with feature_scope("general_chat"):
+            for chunk in orch.brain.ask_stream(
+                c,
+                system_override=sys_p,
+                use_rag=False,
+                max_tokens=max_tokens,
+                history=history,
+            ):
+                chunks.append(chunk)
+                buffer += chunk
+                if undone:
+                    continue
+                orch.send_to_ui("PARTIAL", buffer)
+                flush_count += 1
+                m = re.search(r'[.!?](\s+|$)', buffer)
+                if m and (len(buffer[:m.end()].strip().split()) >= 3 or flush_count >= 6):
+                    sentence = buffer[:m.end()].strip()
+                    if sentence:
+                        orch.speak(sentence, record_chat=False)
+                    buffer = buffer[m.end():]
+                    flush_count = 0
     except Exception as e:  # noqa: BLE001  the connection dropped: keep what arrived and say so
         logging.warning("[dispatcher] the answer broke off: %s: %s", type(e).__name__, e)
         broke_off = True
@@ -298,6 +301,17 @@ def handle_conversational(orch, c):
     return True
 
 
+def _with_assigned_ai(run):
+    """Every model call made for an intent uses the AI the user assigned to it (core/feature_ai.py)."""
+    @functools.wraps(run)
+    def scoped(orch, intent, c, silent):
+        from core.feature_ai import feature_scope
+        with feature_scope(intent):
+            return run(orch, intent, c, silent)
+    return scoped
+
+
+@_with_assigned_ai
 def dispatch_intent(orch, intent, c, silent):
     """Runs the intent execution chain. Preserves the historical elif dispatch order."""
     try:

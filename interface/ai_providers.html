@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:8765 ws://localhost:8765 http://127.0.0.1:8768 http://localhost:8768; object-src 'none'">
+<title>Flexie &mdash; AI Provider &amp; Feature Routing Studio</title>
+<style>
+  :root {
+    --bg: #070d1b; --panel: #10182d; --panel-2: #16203c; --border: #25335c;
+    --text: #e9eefb; --muted: #93a4cd; --cyan: #38bdf8; --pri: #3b82f6;
+    --green: #34d399; --orange: #fbbf24; --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 18px 28px; background: linear-gradient(135deg, #0d1630, #162348); border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 21px; }
+  header p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .wrap { max-width: 1380px; margin: 0 auto; padding: 22px 26px 60px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; border: 1px solid var(--border); background: var(--panel-2); }
+  .pill.ok { color: var(--green); border-color: rgba(52,211,153,.4); background: rgba(52,211,153,.1); }
+  .pill.bad { color: var(--bad); border-color: rgba(248,113,113,.4); background: rgba(248,113,113,.1); }
+  .pill.free { color: #93c5fd; border-color: rgba(59,130,246,.45); background: rgba(59,130,246,.14); }
+  .btn {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer; text-decoration: none;
+  }
+  .btn:hover { border-color: var(--cyan); }
+  .btn.pri { background: var(--pri); border-color: var(--pri); color: #fff; }
+  .btn.danger { color: var(--bad); border-color: rgba(248,113,113,.45); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-bottom: 18px; }
+  .panel h2 { margin: 0 0 6px; font-size: 17px; }
+  .sub { margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+  .in, select {
+    width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  }
+  .lbl { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+  .grid-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .prov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+  .card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 11px; padding: 15px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .route-item {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px; margin-top: 8px;
+  }
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; background: #162348; border: 1px solid var(--cyan);
+    color: var(--text); padding: 12px 16px; border-radius: 10px; font-size: 13px; max-width: 420px; display: none; z-index: 99;
+  }
+  .toast.on { display: block; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .tab { background: var(--panel-2); color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; font-size: 12.5px; cursor: pointer; font-weight: 600; }
+  .tab.on { background: var(--pri); color: #fff; border-color: var(--pri); }
+  .stat { font-size: 12px; color: var(--muted); }
+  .stat.ok { color: var(--green); }
+  .stat.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Flexie AI Provider &amp; Feature Routing Studio</h1>
+    <p>Check API keys live, browse unlocked models, add backup keys, and bind a specific Key + Model to any Flexie feature.</p>
+  </div>
+  <div class="row">
+    <span class="pill" id="connPill">Connecting...</span>
+    <a class="btn" href="/">Back to Dashboard</a>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="panel">
+    <h2>1. Assign API Key + Model to a Specific Feature</h2>
+    <p class="sub">Pick any workload or individual capability, select a provider &amp; key slot (or paste a fresh key inline), verify live unlocked models, and assign. Changes apply live with zero restart.</p>
+    <div class="grid-form">
+      <div><label class="lbl" for="fFeat">Feature / Workload</label><select id="fFeat"></select></div>
+      <div><label class="lbl" for="fProv">AI Provider</label><select id="fProv"></select></div>
+      <div><label class="lbl" for="fSlot">API Key Slot</label><select id="fSlot"></select></div>
+      <div><label class="lbl" for="fModel">Model (pick live or type)</label><select id="fPick" aria-label="List of models"></select><input class="in" id="fModel" style="margin-top:6px" spellcheck="false" placeholder="or type a model ID" aria-label="Model ID"></div>
+    </div>
+    <div class="grid-form" style="margin-top:10px">
+      <div><label class="lbl" for="fKey">Optional Dedicated API Key (saved automatically to next slot)</label><input class="in" id="fKey" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste new API key or leave blank to use selected slot"></div>
+      <div><label class="lbl" for="fUrl">Optional Base URL (Custom / Cloudflare / Ollama)</label><input class="in" id="fUrl" spellcheck="false" placeholder="https://..."></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label class="row" style="font-size:12.5px;color:var(--muted)"><input type="checkbox" id="fStrict"> Strict lock (do not fall back if this route fails)</label>
+      <button class="btn" type="button" id="fCheckBtn">Check Key &amp; Load Models</button>
+      <button class="btn" type="button" id="fTestBtn">Test Model</button>
+      <button class="btn pri" type="button" id="fAssignBtn">Save &amp; Assign to Feature</button>
+    </div>
+    <div class="stat" id="fStat" style="margin-top:8px"></div>
+    <div id="fRoutesList" style="margin-top:14px"></div>
+  </div>
+
+  <div class="panel">
+    <h2>2. All Providers, Free Tiers &amp; Live Model Discovery</h2>
+    <p class="sub">Global active routing mode and per-provider keys/models. Use &ldquo;Check &amp; Load Models&rdquo; with any pasted or saved key to inspect live models immediately.</p>
+    <div class="toolbar">
+      <div class="tabs" id="filterTabs">
+        <button class="tab on" type="button" data-f="all">All Providers</button>
+        <button class="tab" type="button" data-f="free">Free Tiers</button>
+        <button class="tab" type="button" data-f="configured">Configured Keys</button>
+      </div>
+      <div style="min-width:240px;margin-left:auto"><select id="globalMode" aria-label="Global routing mode"></select></div>
+      <button class="btn pri" type="button" id="globalSaveBtn">Save Global Provider Mode</button>
+    </div>
+    <div class="prov-grid" id="provGrid"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function () {
+  var AUTH_TOKEN = '{{AUTH_TOKEN}}';
+  var TOKEN_OK = AUTH_TOKEN && AUTH_TOKEN.indexOf('{{') < 0;
+  var DEMO = /[?&]demo=1\b/.test(location.search);
+  var WS_URL = 'ws://' + (location.hostname || '127.0.0.1') + ':8765';
+  var API_BASE = 'http://' + (location.hostname || '127.0.0.1') + ':8768';
+  var ws = null, wsAuthed = false, snap = null, liveModels = {}, provStatus = {}, drafts = {}, formProv = '', activeFilter = 'all';
+
+  function $(id) { return document.getElementById(id); }
+  function h(tag, props) {
+    var el = document.createElement(tag);
+    if (props) Object.keys(props).forEach(function (k) {
+      if (k === 'text') el.textContent = props[k];
+      else if (k === 'class') el.className = props[k];
+      else if (k.indexOf('on') === 0) el[k] = props[k];
+      else if (props[k] != null) el.setAttribute(k, props[k]);
+    });
+    for (var i = 2; i < arguments.length; i++) {
+      var c = arguments[i];
+      if (c == null) continue;
+      el.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+    }
+    return el;
+  }
+  /* A visible list of every model. (A text box with suggestions only shows the ones that match what is already in it,
+     so with the default model filled in, nothing else was ever listed.) */
+  function fillPick(sel, models, input) {
+    sel.replaceChildren(h('option', { value: '', text: models.length ? 'Choose from ' + models.length + ' models\u2026' : 'Load the models first' }));
+    models.forEach(function (m) { sel.appendChild(h('option', { value: m, text: m })); });
+    var mark = function () { sel.value = models.indexOf(input.value.trim()) >= 0 ? input.value.trim() : ''; };
+    sel.onchange = function () { if (sel.value) { input.value = sel.value; input.dispatchEvent(new Event('input')); } };
+    input.addEventListener('input', mark); mark();
+    return sel;
+  }
+  var toastTimer = null;
+  function showToast(msg, cls) {
+    var t = $('toast'); t.textContent = msg; t.className = 'toast on';
+    t.style.borderColor = cls === 'bad' ? 'var(--bad)' : cls === 'ok' ? 'var(--green)' : 'var(--cyan)';
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove('on'); }, 4500);
+  }
+  function sendRaw(msg) {
+    if (DEMO) { showToast('Demo preview: would send ' + msg.slice(0, 60)); return true; }
+    if (ws && wsAuthed && ws.readyState === 1) { ws.send(msg); return true; }
+    showToast('Not connected to Flexie desktop backend.', 'bad'); return false;
+  }
+
+  function demoSnapshot() {
+    return {
+      active: 'auto',
+      active_choices: ['auto', 'groq', 'gemini', 'openrouter', 'nvidia', 'cloudflare', 'ollama'],
+      ollama: { url: 'http://localhost:11434/api/generate', model: 'qwen3:4b' },
+      providers: [
+        { id: 'groq', label: 'Groq (Free Fast)', free_tier: true, has_key: true, hint: 'gsk_...1234', more_keys: [], model: 'qwen/qwen3.8-27b', models: ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b'], help: 'console.groq.com/keys', placeholder: 'gsk_...' },
+        { id: 'gemini', label: 'Google Gemini (Free Vision)', free_tier: true, has_key: true, hint: 'AIza...5678', more_keys: [], model: 'gemini-flash-latest', models: ['gemini-flash-latest', 'gemini-flash-lite-latest'], help: 'aistudio.google.com/app/apikey', placeholder: 'AIza...' },
+        { id: 'openrouter', label: 'OpenRouter (Free Models)', free_tier: true, has_key: false, hint: '', more_keys: [], model: 'google/gemma-4-31b-it:free', models: ['google/gemma-4-31b-it:free', 'z-ai/glm-5.3:free'], help: 'openrouter.ai/keys', placeholder: 'sk-or-...' },
+        { id: 'cloudflare', label: 'Cloudflare Workers AI (Free 10k/d)', free_tier: true, has_key: false, hint: '', more_keys: [], base_url_env: 'CLOUDFLARE_BASE_URL', base_url: '', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', models: ['@cf/meta/llama-3.3-70b-instruct-fp8-fast'], help: 'dash.cloudflare.com/profile/api-tokens', placeholder: 'cf_token...' },
+        { id: 'nvidia', label: 'NVIDIA NIM (Free Dev)', free_tier: true, has_key: false, hint: '', more_keys: [], model: 'nvidia/nemotron-3.5-lightning-30b-a3b', models: ['nvidia/nemotron-3.5-lightning-30b-a3b'], help: 'build.nvidia.com/explore/discover', placeholder: 'nvapi-...' },
+        { id: 'custom', label: 'Custom OpenAI-Compatible', free_tier: true, has_key: false, hint: '', more_keys: [], base_url_env: 'CUSTOM_AI_BASE_URL', base_url: '', model: 'gpt-4o-mini', models: ['gpt-4o-mini'], help: '', placeholder: 'sk-custom...' }
+      ],
+      feature_ai: {
+        routes: { coding_dev: { provider: 'groq', model: 'qwen/qwen3.8-27b', key_slot: 1, strict: false } },
+        catalog: [
+          { id: 'general_chat', label: 'General Chat & Q&A', kind: 'group' },
+          { id: 'agent_planner', label: 'Agent Loop & Multi-Step Planning', kind: 'group' },
+          { id: 'coding_dev', label: 'Coding, Builds & Explanations', kind: 'group' },
+          { id: 'deep_research', label: 'Research & Web Synthesis', kind: 'group' },
+          { id: 'vision_screen', label: 'Screen Vision & Image Analysis', kind: 'group' },
+          { id: 'mail_assistant', label: 'Mail Compose, Reply & Summary', kind: 'group' }
+        ]
+      }
+    };
+  }
+
+  function allProviderRows() {
+    if (!snap) return [];
+    var rows = (snap.providers || []).slice();
+    rows.push({
+      id: 'ollama', label: 'Ollama (Unlimited Local)', free_tier: true, has_key: true, hint: (snap.ollama && snap.ollama.url) || 'localhost:11434',
+      more_keys: [], base_url_env: 'OLLAMA_URL', base_url: (snap.ollama && snap.ollama.url) || '',
+      model: (snap.ollama && snap.ollama.model) || '', models: liveModels.ollama || [((snap.ollama && snap.ollama.model) || 'qwen3:4b')],
+      help: 'ollama.com', placeholder: ''
+    });
+    return rows;
+  }
+
+  function syncFeatureForm() {
+    if (!snap) return;
+    var fai = snap.feature_ai || { routes: {}, catalog: [] }, provs = allProviderRows();
+    var featEl = $('fFeat'), provEl = $('fProv'), prevFeat = featEl.value, prevProv = provEl.value;
+    featEl.replaceChildren();
+    (fai.catalog || []).forEach(function (c) {
+      featEl.appendChild(h('option', { value: c.id, text: (c.kind === 'group' ? '[Group] ' : '[Intent] ') + c.label }));
+    });
+    if (prevFeat) featEl.value = prevFeat;
+    provEl.replaceChildren();
+    provs.forEach(function (p) {
+      provEl.appendChild(h('option', { value: p.id, text: p.label + (p.has_key ? '' : ' (no key saved)') }));
+    });
+    if (prevProv) provEl.value = prevProv;
+    syncProvFields();
+    renderFeatureRoutes(fai.routes || {});
+  }
+
+  function syncProvFields() {
+    var pid = $('fProv').value, pv = allProviderRows().filter(function (x) { return x.id === pid; })[0];
+    if (!pv) return;
+    var slotEl = $('fSlot'), prevSlot = slotEl.value;
+    slotEl.replaceChildren();
+    slotEl.appendChild(h('option', { value: '1', text: 'Key Slot #1' + (pv.hint ? ' (' + pv.hint + ')' : ' (Primary)') }));
+    (pv.more_keys || []).forEach(function (k) {
+      slotEl.appendChild(h('option', { value: String(k.n), text: 'Key Slot #' + k.n + ' (' + k.hint + ')' }));
+    });
+    if (prevSlot) slotEl.value = prevSlot;
+    var mlist = liveModels[pid] || pv.models || [];
+    if (formProv !== pid) {                     // another provider: start from its own values; else keep what was typed
+      formProv = pid; $('fModel').value = pv.model || mlist[0] || ''; $('fUrl').value = pv.base_url || '';
+    }
+    fillPick($('fPick'), mlist, $('fModel'));
+  }
+
+  function renderFeatureRoutes(routes) {
+    var box = $('fRoutesList'); box.replaceChildren();
+    var keys = Object.keys(routes);
+    if (!keys.length) {
+      box.appendChild(h('div', { class: 'stat', text: 'No active per-feature overrides yet. Every feature uses the global routing mode.' }));
+      return;
+    }
+    box.appendChild(h('div', { class: 'lbl', text: 'Active Feature Assignments (' + keys.length + ')' }));
+    keys.forEach(function (fid) {
+      var r = routes[fid];
+      var ed = h('button', { class: 'btn', type: 'button', text: 'Load in editor' });
+      ed.onclick = function () {
+        $('fFeat').value = fid; $('fProv').value = r.provider; syncProvFields();
+        $('fSlot').value = String(r.key_slot || 1); $('fModel').value = r.model || '';
+        $('fStrict').checked = !!r.strict;
+      };
+      var rm = h('button', { class: 'btn danger', type: 'button', text: 'Remove' });
+      rm.onclick = function () {
+        if (DEMO) { delete snap.feature_ai.routes[fid]; renderFeatureRoutes(snap.feature_ai.routes); return; }
+        sendRaw('FEATURE_AI_DELETE:' + fid);
+      };
+      box.appendChild(h('div', { class: 'route-item' },
+        h('div', {}, h('strong', { text: fid }), '  \u2192  ', h('span', { text: r.provider + ' (Key #' + (r.key_slot || 1) + ') \u00b7 ' + (r.model || 'default') }),
+          r.strict ? h('span', { class: 'pill free', text: 'Strict', style: 'margin-left:8px' }) : null),
+        h('div', { class: 'row' }, ed, rm)));
+    });
+  }
+
+  function renderProvidersGrid() {
+    if (!snap) return;
+    var gm = $('globalMode'); gm.replaceChildren();
+    (snap.active_choices || ['auto']).forEach(function (c) {
+      gm.appendChild(h('option', { value: c, text: c === 'auto' ? 'Automatic fallback across saved providers' : 'Pin global mode: ' + c }));
+    });
+    gm.value = snap.active || 'auto';
+
+    var grid = $('provGrid'); grid.replaceChildren();
+    var rows = allProviderRows().filter(function (p) {
+      if (activeFilter === 'free') return !!p.free_tier;
+      if (activeFilter === 'configured') return !!p.has_key;
+      return true;
+    });
+    rows.forEach(function (p) {
+      var st = provStatus[p.id] || {};
+      var mlist = liveModels[p.id] || p.models || [];
+      var keyIn = h('input', { class: 'in', type: 'password', autocomplete: 'new-password', spellcheck: 'false', placeholder: p.has_key ? 'Saved (' + p.hint + ') — paste new key to replace/add' : (p.placeholder || 'Paste API key') });
+      var d = drafts[p.id] = drafts[p.id] || {};
+      keyIn.value = d.key || ''; keyIn.oninput = function () { d.key = keyIn.value; };
+      var urlIn = p.base_url_env ? h('input', { class: 'in', spellcheck: 'false', value: p.base_url || '', placeholder: 'https://...' }) : null;
+      if (urlIn) { if (d.url != null) urlIn.value = d.url; urlIn.oninput = function () { d.url = urlIn.value; }; }
+      var modIn = h('input', { class: 'in', style: 'margin-top:6px', spellcheck: 'false', placeholder: 'or type a model ID', 'aria-label': p.label + ' model ID' });
+      modIn.value = d.model != null ? d.model : (p.model || '');
+      modIn.addEventListener('input', function () { d.model = modIn.value; });
+      var pick = fillPick(h('select', { 'aria-label': p.label + ' models' }), mlist, modIn);
+
+      var chk = h('button', { class: 'btn', type: 'button', text: 'Check & Load Models' });
+      chk.onclick = function () {
+        var typed = keyIn.value.trim(), bu = urlIn ? urlIn.value.trim() : '';
+        if (DEMO) {
+          liveModels[p.id] = mlist.concat(['live-model-preview']);
+          provStatus[p.id] = { ok: true, msg: liveModels[p.id].length + ' models fetched (demo)' };
+          renderProvidersGrid(); syncProvFields(); return;
+        }
+        provStatus[p.id] = { ok: null, msg: 'Fetching live models...' }; renderProvidersGrid();
+        sendRaw('AI_CHECK_MODELS:' + JSON.stringify({ id: p.id, api_key: typed || null, base_url: bu || null, key_slot: 1 }));
+      };
+
+      var tst = h('button', { class: 'btn', type: 'button', text: 'Test Model' });
+      tst.onclick = function () {
+        var typed = keyIn.value.trim(), bu = urlIn ? urlIn.value.trim() : '';
+        if (DEMO) { provStatus[p.id] = { ok: true, msg: 'Connected in 190 ms (demo)' }; renderProvidersGrid(); return; }
+        provStatus[p.id] = { ok: null, msg: 'Testing ' + (modIn.value.trim() || p.model) + '...' }; renderProvidersGrid();
+        sendRaw('PROVIDER_TEST:' + JSON.stringify({ id: p.id, model: modIn.value.trim() || p.model, api_key: typed || null, base_url: bu || null }));
+      };
+
+      var save = h('button', { class: 'btn pri', type: 'button', text: p.has_key ? 'Save / Add Key' : 'Save Key & Model' });
+      save.onclick = function () {
+        var typed = keyIn.value.trim(), bu = urlIn ? urlIn.value.trim() : '', mod = modIn.value.trim();
+        var pl = {};
+        if (p.id === 'ollama') {
+          if (bu) pl.ollama_url = bu;
+          if (mod) pl.ollama_model = mod;
+        } else {
+          if (typed) { if (p.has_key) { pl.add_keys = {}; pl.add_keys[p.id] = typed; } else { pl.keys = {}; pl.keys[p.id] = typed; } }
+          if (mod) { pl.models = {}; pl.models[p.id] = mod; }
+          if (urlIn && p.id !== 'ollama') { pl.base_urls = {}; pl.base_urls[p.id] = bu; }
+        }
+        if (DEMO) { showToast('Saved (demo)', 'ok'); return; }
+        if (sendRaw('SAVE_SETTINGS:' + JSON.stringify(pl))) saving = p.id;
+      };
+
+      var useInFeat = h('button', { class: 'btn', type: 'button', text: 'Use in Feature Mapper \u2191' });
+      useInFeat.onclick = function () {
+        $('fProv').value = p.id; syncProvFields();
+        if (modIn.value.trim()) $('fModel').value = modIn.value.trim();
+        if (keyIn.value.trim()) $('fKey').value = keyIn.value.trim();
+        if (urlIn && urlIn.value.trim()) $('fUrl').value = urlIn.value.trim();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      };
+
+      grid.appendChild(h('article', { class: 'card' },
+        h('div', { class: 'card-hd' },
+          h('strong', { text: p.label }),
+          h('div', { class: 'row' },
+            p.free_tier ? h('span', { class: 'pill free', text: 'Free' }) : null,
+            h('span', { class: 'pill ' + (p.has_key ? 'ok' : ''), text: p.has_key ? ('Key saved' + (p.more_keys && p.more_keys.length ? ' (+' + p.more_keys.length + ')' : '')) : 'No key' }))),
+        p.id === 'ollama' ? null : h('div', {}, h('label', { class: 'lbl', text: 'API Key' }), keyIn),
+        urlIn ? h('div', {}, h('label', { class: 'lbl', text: 'Endpoint Base URL' }), urlIn) : null,
+        h('div', {}, h('label', { class: 'lbl', text: 'Selected Model (' + mlist.length + ' available)' }), pick, modIn),
+        h('div', { class: 'row' }, chk, tst, save, useInFeat),
+        st.msg ? h('div', { class: 'stat ' + (st.ok === true ? 'ok' : st.ok === false ? 'bad' : ''), text: st.msg }) : null,
+        p.help ? h('a', { class: 'stat', href: 'https://' + p.help.replace(/^https?:\/\//, ''), target: '_blank', rel: 'noopener noreferrer', text: 'Get key: ' + p.help }) : null));
+    });
+  }
+
+  $('fProv').onchange = syncProvFields;
+  $('fCheckBtn').onclick = function () {
+    var pid = $('fProv').value, key = $('fKey').value.trim(), slot = Number($('fSlot').value || 1), bu = $('fUrl').value.trim();
+    if (DEMO) { liveModels[pid] = (liveModels[pid] || []).concat(['checked-live-model']); syncProvFields(); $('fStat').textContent = 'Loaded live models (demo).'; return; }
+    $('fStat').className = 'stat'; $('fStat').textContent = 'Checking key and fetching models from ' + pid + '...';
+    sendRaw('AI_CHECK_MODELS:' + JSON.stringify({ id: pid, api_key: key || null, base_url: bu || null, key_slot: slot }));
+  };
+  $('fTestBtn').onclick = function () {
+    var pid = $('fProv').value, mod = $('fModel').value.trim(), key = $('fKey').value.trim(), slot = Number($('fSlot').value || 1), bu = $('fUrl').value.trim();
+    if (DEMO) { $('fStat').className = 'stat ok'; $('fStat').textContent = 'Model responded OK in 210 ms (demo).'; return; }
+    $('fStat').className = 'stat'; $('fStat').textContent = 'Sending test request to ' + pid + ' (' + (mod || 'default') + ')...';
+    sendRaw('PROVIDER_TEST:' + JSON.stringify({ id: pid, model: mod || null, key_slot: slot, api_key: key || null, base_url: bu || null }));
+  };
+  $('fAssignBtn').onclick = function () {
+    var fid = $('fFeat').value, pid = $('fProv').value, slot = Number($('fSlot').value || 1), mod = $('fModel').value.trim(), key = $('fKey').value.trim(), bu = $('fUrl').value.trim(), strict = !!$('fStrict').checked;
+    var pv = allProviderRows().filter(function (x) { return x.id === pid; })[0];
+    var pl = { feature_routes: {} };
+    if (key && pid !== 'ollama') {
+      if (pv && pv.has_key) { pl.add_keys = {}; pl.add_keys[pid] = key; slot = (pv.more_keys ? pv.more_keys.length : 0) + 2; }
+      else { pl.keys = {}; pl.keys[pid] = key; slot = 1; }
+    }
+    if (bu && pv && pv.base_url_env && pid !== 'ollama') { pl.base_urls = {}; pl.base_urls[pid] = bu; }
+    pl.feature_routes[fid] = { provider: pid, model: mod, key_slot: slot, strict: strict };
+    if (DEMO) { snap.feature_ai.routes[fid] = pl.feature_routes[fid]; renderFeatureRoutes(snap.feature_ai.routes); showToast('Assigned (demo)', 'ok'); return; }
+    sendRaw('FEATURE_AI_SAVE:' + JSON.stringify(pl));
+  };
+  $('globalSaveBtn').onclick = function () {
+    var act = $('globalMode').value;
+    if (DEMO) { snap.active = act; showToast('Updated global mode (demo)', 'ok'); return; }
+    sendRaw('SAVE_SETTINGS:' + JSON.stringify({ active: act }));
+  };
+  $('filterTabs').querySelectorAll('.tab').forEach(function (b) {
+    b.onclick = function () {
+      activeFilter = b.dataset.f;
+      $('filterTabs').querySelectorAll('.tab').forEach(function (x) { x.classList.toggle('on', x === b); });
+      renderProvidersGrid();
+    };
+  });
+
+  var saving = '';                              // the card whose Save button was pressed last
+  function connect() {
+    if (DEMO) {
+      $('connPill').textContent = 'Demo Preview'; $('connPill').className = 'pill ok';
+      snap = demoSnapshot(); syncFeatureForm(); renderProvidersGrid(); return;
+    }
+    if (!TOKEN_OK) {
+      $('connPill').textContent = 'Open via Flexie Dashboard'; $('connPill').className = 'pill bad';
+      snap = demoSnapshot(); syncFeatureForm(); renderProvidersGrid(); return;
+    }
+    ws = new WebSocket(WS_URL);
+    ws.onopen = function () { ws.send('AUTH:' + AUTH_TOKEN); };
+    ws.onclose = function () { wsAuthed = false; $('connPill').textContent = 'Offline — reconnecting...'; $('connPill').className = 'pill bad'; setTimeout(connect, 3000); };
+    ws.onmessage = function (e) {
+      var m = String(e.data || '');
+      if (!wsAuthed) {
+        if (m === 'AUTH_OK') {
+          wsAuthed = true; $('connPill').textContent = 'Connected Live'; $('connPill').className = 'pill ok';
+          ws.send('GET_SETTINGS');
+        }
+        return;
+      }
+      var idx = m.indexOf(':'); if (idx < 0) return;
+      var tag = m.slice(0, idx), val = m.slice(idx + 1);
+      try {
+        if (tag === 'SETTINGS') { snap = JSON.parse(val); syncFeatureForm(); renderProvidersGrid(); }
+        else if (tag === 'AI_MODELS_LIST') {
+          var r = JSON.parse(val);
+          if (r.ok && Array.isArray(r.models)) liveModels[r.provider] = r.models;
+          provStatus[r.provider] = { ok: r.ok, msg: r.ok ? (r.models.length + ' live models loaded in ' + r.ms + ' ms') : (r.error || 'Model check failed') };
+          $('fStat').className = 'stat ' + (r.ok ? 'ok' : 'bad');
+          $('fStat').textContent = r.provider + ': ' + provStatus[r.provider].msg;
+          if (r.ok && (drafts[r.provider] || {}).key) provStatus[r.provider].msg += '. The key works but is not saved yet: press Save.';
+          syncProvFields(); renderProvidersGrid();
+        } else if (tag === 'PROVIDER_TEST') {
+          var t = JSON.parse(val);
+          provStatus[t.id] = { ok: t.ok, msg: t.ok ? ('Connected in ' + t.ms + ' ms (' + t.model + ')') : ('Failed: ' + (t.error || 'no answer')) };
+          $('fStat').className = 'stat ' + (t.ok ? 'ok' : 'bad');
+          $('fStat').textContent = t.id + ': ' + provStatus[t.id].msg;
+          renderProvidersGrid();
+        } else if (tag === 'FEATURE_AI_SAVED' || tag === 'SETTINGS_SAVED') {
+          var sv = JSON.parse(val);
+          var ok = !(sv.problems && sv.problems.length);
+          if (tag === 'SETTINGS_SAVED' && saving) { if (ok) delete drafts[saving]; saving = ''; }
+          if (tag === 'FEATURE_AI_SAVED' && ok) $('fKey').value = '';
+          showToast(ok ? ('Saved ' + (sv.changed || 0) + ' update(s) live!') : ('Issue: ' + sv.problems.join('; ')), ok ? 'ok' : 'bad');
+          ws.send('GET_SETTINGS');
+        }
+      } catch (err) { /* ignore malformed frame */ }
+    };
+  }
+  connect();
+})();
+</script>
+</body>
+</html>

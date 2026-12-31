@@ -714,7 +714,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
     <button role="tab" aria-selected="false" data-s="connection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01M2 9a15 15 0 0 1 20 0"/></svg>Connection</button>
   </div>
   <div>
-    <section class="sec on" id="s-providers"><header><h2>AI providers</h2><p>Add keys, pick models and choose how Flexie picks a provider. Saved changes apply instantly, with no restart. Keys are never shown again after saving.</p></header>
+    <section class="sec on" id="s-providers"><header style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between"><div><h2>AI providers</h2><p>Add keys, check live unlocked models, pick defaults and assign exact Key + Model routes per feature. Saved changes apply instantly.</p></div></header>
       <div class="panel"><h3>Routing</h3>
         <div class="routing" id="routeSeg" role="radiogroup" aria-label="Routing mode">
           <button class="rcard" type="button" role="radio" data-r="auto" aria-checked="true"><span class="radio"></span><span><b>Automatic fallback</b><small>Uses the next available provider if the current one fails. Best for reliability.</small></span></button>
@@ -723,6 +723,9 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;heigh
         </div>
         <div class="active-line" id="routeHelp" role="status"></div></div>
       <div class="prov" id="prov"></div>
+      <div class="panel" id="featAiCard" style="margin-top:16px"><h3>Feature &amp; Task Model Assignment<span class="r small dim">Use a specific API key + model for one feature</span></h3>
+        <div id="featAiBox" style="margin-top:12px"></div>
+      </div>
       <div class="panel pc" id="olCard"><div class="hd"><span class="plogo" style="--pl:#334155">OL</span><div><b>Ollama</b><small>Local models on this computer or your network</small></div><span class="pill n" id="olBadge">Local</span></div>
         <div><label class="lbl" for="olUrl">Server address</label><input class="in" id="olUrl" spellcheck="false" placeholder="http://localhost:11434/api/generate"></div>
         <div><label class="lbl" for="olModel">Model</label><input class="in" id="olModel" spellcheck="false" list="olModels"><datalist id="olModels"></datalist></div>
@@ -1076,7 +1079,7 @@ function connect() {
     wsSeenAt = Date.now(); var i = m.indexOf(':'); if (i < 0) return; var tag = m.slice(0, i), val = m.slice(i + 1); if (window.FlexieOrbPanel) window.FlexieOrbPanel.onMessage(tag, val); if (window.flexieTag) { try { window.flexieTag(tag, val); } catch (err) { /* an extra page must never break the live feed */ } }
     try {
       if (tag === 'STATE') setState(val.toUpperCase()); else if (tag === 'SAY') onSay(val); else if (tag === 'METRICS') onMetrics(JSON.parse(val)); else if (tag === 'MODE') setMode(val.toLowerCase());
-      else if (tag === 'JOB') onJob(JSON.parse(val)); else if (tag === 'MCP') { mcp = JSON.parse(val); renderServices(); } else if (tag === 'STREAM') onStream(val); else if (tag === 'CONTEXT') onContext(JSON.parse(val)); else if (tag === 'PREFS') onPrefs(JSON.parse(val)); else if (tag === 'SETTINGS') onSnapshot(JSON.parse(val)); else if (tag === 'FEATURES') onFeatures(JSON.parse(val)); else if (tag === 'OLLAMA_STATUS') onOllama(JSON.parse(val)); else if (tag === 'PROVIDER_TEST') onProvTest(JSON.parse(val)); else if (tag === 'SETTINGS_SAVED') onSaved(JSON.parse(val));
+      else if (tag === 'JOB') onJob(JSON.parse(val)); else if (tag === 'MCP') { mcp = JSON.parse(val); renderServices(); } else if (tag === 'STREAM') onStream(val); else if (tag === 'CONTEXT') onContext(JSON.parse(val)); else if (tag === 'PREFS') onPrefs(JSON.parse(val)); else if (tag === 'SETTINGS') onSnapshot(JSON.parse(val)); else if (tag === 'FEATURES') onFeatures(JSON.parse(val)); else if (tag === 'OLLAMA_STATUS') onOllama(JSON.parse(val)); else if (tag === 'PROVIDER_TEST') onProvTest(JSON.parse(val)); else if (tag === 'AI_MODELS_LIST') onAiModels(JSON.parse(val)); else if (tag === 'FEATURE_AI_SAVED') onFeatureAiSaved(JSON.parse(val)); else if (tag === 'SETTINGS_SAVED') onSaved(JSON.parse(val));
       else if (tag === 'VOICE_MUTED') onVoiceMuted(val);
       else if (tag === 'DASH_ACT_RESULT') onDashResult(JSON.parse(val));
       else if ((/^JOB_/.test(tag) || tag === 'CODING_AGENT') && $('v-builds').classList.contains('on')) { clearTimeout(window._bRef); window._bRef = setTimeout(function () { loadDash('builds', true); }, 600); }
@@ -1096,16 +1099,17 @@ async function pollApi() {
 }
 
 /* ---------------------------------------------------------------- settings */
-var draft = { keys: {}, add_keys: {}, models: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null };
+var draft = { keys: {}, add_keys: {}, models: {}, base_urls: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null };
+var liveModels = {}, featForm = {};
 function dirtyCount(part) {
-  var n = 0, k; if (part === 'providers' || !part) { for (k in draft.keys) if (draft.keys[k]) n++; n += Object.keys(draft.add_keys).length; n += Object.keys(draft.models).length + Object.keys(draft.remove).length + (draft.active != null ? 1 : 0) + (draft.ollama_url != null ? 1 : 0) + (draft.ollama_model != null ? 1 : 0); }
+  var n = 0, k; if (part === 'providers' || !part) { for (k in draft.keys) if (draft.keys[k]) n++; n += Object.keys(draft.add_keys).length; n += Object.keys(draft.models).length + Object.keys(draft.base_urls || {}).length + Object.keys(draft.remove).length + (draft.active != null ? 1 : 0) + (draft.ollama_url != null ? 1 : 0) + (draft.ollama_model != null ? 1 : 0); }
   if (part === 'behavior' || !part) n += Object.keys(draft.behavior).length; if (part === 'appearance' || !part) n += draft.orb_style != null ? 1 : 0; return n;
 }
 function markDirty() {
   var t = dirtyCount(); $('savebar').classList.toggle('on', t > 0 && $('v-settings').classList.contains('on')); $('saveMsg').replaceChildren(t ? h('b', { text: t + (t === 1 ? ' change' : ' changes') }) : '', t ? ' not saved yet' : '');
   [['bProv', 'providers'], ['bBeh', 'behavior'], ['bApp', 'appearance']].forEach(function (p) { var n = dirtyCount(p[1]), b = $(p[0]); b.textContent = n; b.style.display = n ? 'inline-block' : 'none'; });
 }
-function clearDraft() { draft = { keys: {}, add_keys: {}, models: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null }; editing = {}; }
+function clearDraft() { draft = { keys: {}, add_keys: {}, models: {}, base_urls: {}, remove: {}, active: null, ollama_url: null, ollama_model: null, behavior: {}, orb_style: null }; editing = {}; }
 function onSnapshot(s) { snap = s; clearDraft(); renderSettings(); renderServices(); renderHealth(); renderAboutModels(); markDirty(); }
 function renderAboutModels() { if (!snap) return; var b = $('aModels'); b.replaceChildren(); snap.providers.forEach(function (p) { b.appendChild(h('span', { class: 'tag', text: p.label })); }); b.appendChild(h('span', { class: 'tag', text: 'Ollama (local)' })); }
 function onSaved(r) {
@@ -1114,7 +1118,7 @@ function onSaved(r) {
   if (p.length) toast('Not saved', p.join(' '), 'var(--bad)', 7000); if (!n && !p.length) toast('Nothing changed', 'Those values were already set.', 'var(--cyan)');
   $('save').disabled = false; $('save').textContent = 'Save and apply'; if (ws && ws.readyState === 1) ws.send('GET_SETTINGS'); if (n && !p.length) markDirty();
 }
-var PLOGO = { groq: ['GQ', '#F55036'], gemini: ['G', '#4285F4'], openai: ['AI', '#10A37F'], deepseek: ['DS', '#4D6BFE'], anthropic: ['A', '#C96A4A'], mistral: ['M', '#FA520F'], cohere: ['C', '#39594D'], together: ['T', '#0F6FFF'] };
+var PLOGO = { groq: ['GQ', '#F55036'], gemini: ['G', '#4285F4'], openrouter: ['OR', '#6366F1'], cloudflare: ['CF', '#F38020'], nvidia: ['NV', '#76B900'], cerebras: ['CB', '#EC4899'], sambanova: ['SN', '#8B5CF6'], openai: ['AI', '#10A37F'], deepseek: ['DS', '#4D6BFE'], anthropic: ['A', '#C96A4A'], mistral: ['M', '#FA520F'], cohere: ['C', '#39594D'], together: ['T', '#0F6FFF'], custom: ['CU', '#0EA5E9'] };
 function lastOk(id) { try { return +localStorage.getItem('flexieProvOk:' + id) || 0; } catch (e) { return 0; } }
 function provStatus(p) {
   var t = provTest[p.id], u = ((usage.summary || {}).per_provider || {})[p.id];
@@ -1139,7 +1143,7 @@ function keyBlock(p) {
   var parts = [key, show]; if (p.has_key) { var cancel = h('button', { class: 'btn sm', type: 'button', text: 'Cancel' }); cancel.onclick = function () { editing[p.id] = false; delete draft.keys[p.id]; renderSettings(); markDirty(); }; parts.push(cancel); }
   return h('div', {}, h('div', { class: 'keyrow' }, parts[0], parts[1], parts[2] || null), msg);
 }
-var ROTATE = ['groq', 'gemini', 'openai', 'deepseek', 'mistral', 'anthropic'];
+var ROTATE = ['groq', 'gemini', 'openrouter', 'cloudflare', 'nvidia', 'cerebras', 'sambanova', 'openai', 'deepseek', 'mistral', 'anthropic', 'cohere', 'together', 'custom'];
 function moreKeys(p) {
   if (!p.has_key || draft.remove[p.id] || ROTATE.indexOf(p.id) < 0) return null;
   var box = h('div', {});
@@ -1161,6 +1165,102 @@ function testLine(p) {
   else if (t && t.state === 'fail') { el.className = 'tres bad'; el.textContent = 'Failed' + (t.ms != null ? ' after ' + t.ms + ' ms' : '') + ': ' + (t.err || 'no answer') + (ok ? ' Last success ' + ago(ok) + '.' : ''); }
   else el.textContent = ok ? 'Last successful test ' + ago(ok) + '.' : p.has_key ? 'Not tested yet.' : 'Add a key, save, then test it.';
   return el;
+}
+/* A visible list of every model. (A text box with suggestions only shows the ones that match what is already in it,
+   so with the default model filled in, nothing else was ever listed.) */
+function fillPick(sel, models, input) {
+  sel.replaceChildren(h('option', { value: '', text: models.length ? 'Choose from ' + models.length + ' models\u2026' : 'Load the models first' }));
+  models.forEach(function (m) { sel.appendChild(h('option', { value: m, text: m })); });
+  var mark = function () { sel.value = models.indexOf(input.value.trim()) >= 0 ? input.value.trim() : ''; };
+  sel.onchange = function () { if (sel.value) { input.value = sel.value; input.dispatchEvent(new Event('input')); } };
+  input.addEventListener('input', mark); mark();
+  return sel;
+}
+function onAiModels(r) {
+  if (!r || !r.provider) return;
+  if (r.ok && Array.isArray(r.models)) liveModels[r.provider] = r.models;
+  provTest[r.provider] = { state: r.ok ? 'ok' : 'fail', ms: r.ms, err: r.error || '', model: r.ok ? (r.models.length + ' models loaded') : '', at: Date.now() };
+  toast(r.provider + (r.ok ? ': models loaded' : ': check failed'), r.ok ? (r.models.length + ' model(s) ready in ' + r.ms + ' ms.') : (r.error || 'Could not load models.'), r.ok ? 'var(--green)' : 'var(--bad)', 4500);
+  renderSettings();
+}
+function onFeatureAiSaved(r) {
+  var p = (r && r.problems) || [], n = (r && r.changed) || 0;
+  toast(p.length ? 'Feature route issue' : 'Feature route updated', p.length ? p.join('; ') : (n ? 'Assigned model + key saved live.' : 'Updated.'), p.length ? 'var(--bad)' : 'var(--green)', 4500);
+}
+function checkProviderModels(p) {
+  var typedKey = draft.keys[p.id] || draft.add_keys[p.id] || '';
+  var burl = (draft.base_urls && draft.base_urls[p.id]) || p.base_url || '';
+  if (DEMO) { onAiModels({ ok: true, provider: p.id, models: (p.models || []).concat(['demo-model-latest']), ms: 210 }); return; }
+  if (!typedKey && !p.has_key) { toast('Need API key', 'Paste an API key or save one first to check models.', 'var(--orange)'); return; }
+  provTest[p.id] = { state: 'testing' }; renderSettings();
+  sendRaw('AI_CHECK_MODELS:' + JSON.stringify({ id: p.id, api_key: typedKey || null, base_url: burl || null, key_slot: 1 }));
+}
+function renderFeatureAiPanel() {
+  var box = $('featAiBox'); if (!box || !snap) return; box.replaceChildren();
+  var fai = snap.feature_ai || { routes: {}, catalog: [] }, routes = fai.routes || {}, cat = fai.catalog || [];
+  var allProvs = (snap.providers || []).map(function (p) { return { id: p.id, label: p.label, has_key: p.has_key, models: liveModels[p.id] || p.models || [], model: p.model, more_keys: p.more_keys || [] }; });
+  allProvs.push({ id: 'ollama', label: 'Ollama (Local)', has_key: true, models: [(snap.ollama && snap.ollama.model) || 'qwen3:4b'], model: (snap.ollama && snap.ollama.model) || '', more_keys: [] });
+  var featSel = h('select', { class: 'in', 'aria-label': 'Feature or workload' });
+  cat.forEach(function (c) { featSel.appendChild(h('option', { value: c.id, text: (c.kind === 'group' ? '[Group] ' : '') + c.label })); });
+  var provSel = h('select', { class: 'in', 'aria-label': 'Provider' });
+  allProvs.forEach(function (p) { provSel.appendChild(h('option', { value: p.id, text: p.label + (p.has_key ? '' : ' (add key)') })); });
+  var slotSel = h('select', { class: 'in', 'aria-label': 'Key slot' });
+  var modPick = h('select', { class: 'in', 'aria-label': 'Models' }), modIn = h('input', { class: 'in', style: 'margin-top:6px', spellcheck: 'false', placeholder: 'or type a model ID', 'aria-label': 'Model ID' });
+  var keyIn = h('input', { class: 'in', type: 'password', autocomplete: 'new-password', placeholder: 'Optional: paste dedicated API key for this feature', 'aria-label': 'Optional dedicated key' });
+  var strictCb = h('input', { type: 'checkbox' });
+  function syncProv() {
+    var pv = allProvs.filter(function (x) { return x.id === provSel.value; })[0] || allProvs[0];
+    slotSel.replaceChildren(); slotSel.appendChild(h('option', { value: '1', text: 'Key Slot #1 (Primary)' }));
+    (pv.more_keys || []).forEach(function (k) { slotSel.appendChild(h('option', { value: String(k.n), text: 'Key Slot #' + k.n + ' (' + k.hint + ')' })); });
+    modIn.value = featForm.model || pv.model || (pv.models && pv.models[0]) || '';
+    fillPick(modPick, pv.models || [], modIn);
+  }
+  if (featForm.feat) featSel.value = featForm.feat; if (featForm.prov) provSel.value = featForm.prov;      // redrawn after "load": keep the choices
+  keyIn.value = featForm.key || ''; strictCb.checked = !!featForm.strict;
+  syncProv(); if (featForm.slot) slotSel.value = featForm.slot;
+  featSel.onchange = function () { featForm.feat = featSel.value; }; slotSel.onchange = function () { featForm.slot = slotSel.value; };
+  provSel.onchange = function () { featForm.prov = provSel.value; featForm.model = featForm.slot = ''; syncProv(); };
+  keyIn.oninput = function () { featForm.key = keyIn.value; }; strictCb.onchange = function () { featForm.strict = strictCb.checked; };
+  modIn.addEventListener('input', function () { featForm.model = modIn.value; });
+  var chkBtn = h('button', { class: 'btn sm', type: 'button', text: 'Check Key & Load Models' });
+  chkBtn.onclick = function () {
+    var pv = provSel.value, typed = keyIn.value.trim();
+    if (!DEMO) sendRaw('AI_CHECK_MODELS:' + JSON.stringify({ id: pv, api_key: typed || null, key_slot: Number(slotSel.value || 1) }));
+  };
+  var assignBtn = h('button', { class: 'btn sm pri', type: 'button', text: 'Assign Key + Model to Feature' });
+  assignBtn.onclick = function () {
+    var fid = featSel.value, pid = provSel.value, mod = modIn.value.trim(), slot = Number(slotSel.value || 1), typed = keyIn.value.trim();
+    if (!fid || !pid) return;
+    var pl = { feature_routes: {} };
+    if (typed) {
+      var pv = (snap.providers || []).filter(function (x) { return x.id === pid; })[0];
+      if (pv && pv.has_key) { pl.add_keys = {}; pl.add_keys[pid] = typed; slot = (pv.more_keys ? pv.more_keys.length : 0) + 2; }
+      else if (pid !== 'ollama') { pl.keys = {}; pl.keys[pid] = typed; slot = 1; }
+      keyIn.value = featForm.key = '';
+    }
+    pl.feature_routes[fid] = { provider: pid, model: mod, key_slot: slot, strict: !!strictCb.checked };
+    if (!DEMO) sendRaw('FEATURE_AI_SAVE:' + JSON.stringify(pl));
+    else toast('Demo mode', 'Would assign ' + pid + ' / ' + mod + ' -> ' + fid, 'var(--cyan)');
+  };
+  var row1 = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:10px' },
+    h('div', {}, h('label', { class: 'lbl', text: 'Feature / Workload' }), featSel),
+    h('div', {}, h('label', { class: 'lbl', text: 'Provider' }), provSel),
+    h('div', {}, h('label', { class: 'lbl', text: 'Key Slot' }), slotSel),
+    h('div', {}, h('label', { class: 'lbl', text: 'Model' }), modPick, modIn));
+  var row2 = h('div', { style: 'display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px' },
+    h('div', { style: 'flex:1;min-width:240px' }, keyIn),
+    h('label', { class: 'small', style: 'display:flex;gap:6px;align-items:center' }, strictCb, 'Strict lock (no fallback)'),
+    chkBtn, assignBtn);
+  box.appendChild(row1); box.appendChild(row2);
+  var keys = Object.keys(routes);
+  if (!keys.length) { box.appendChild(h('div', { class: 'small dim', text: 'No feature overrides yet — every feature uses your global routing mode above.' })); return; }
+  keys.forEach(function (fid) {
+    var r = routes[fid];
+    var rm = h('button', { class: 'btn sm danger', type: 'button', text: 'Reset' });
+    rm.onclick = function () { if (!DEMO) sendRaw('FEATURE_AI_DELETE:' + fid); };
+    box.appendChild(h('div', { class: 'keyrow', style: 'justify-content:space-between;margin-top:6px;padding:8px 10px;border:1px solid var(--border);border-radius:8px' },
+      h('span', { text: fid + '  \u2192  ' + r.provider + ' [Key #' + (r.key_slot || 1) + ']  \u00b7  ' + (r.model || 'default') + (r.strict ? ' (strict)' : '') }), rm));
+  });
 }
 function onProvTest(r) {
   if (!r || !r.id) return; provTest[r.id] = { state: r.ok ? 'ok' : 'fail', ms: r.ms, err: r.error || '', model: r.model || '', at: Date.now() };
@@ -1184,16 +1284,34 @@ function renderSettings() {
   $('routeHelp').replaceChildren(h('i', { class: 'dot ' + (act === 'auto' ? (keyed.length ? 'on' : 'warn') : (apv && !apv.has_key ? 'warn' : 'on')) }), h('span', { text: helpTxt + (draft.active != null ? ' (not saved yet)' : '') }));
   snap.providers.forEach(function (p) {
     var lg = PLOGO[p.id] || [p.label.slice(0, 2).toUpperCase(), '#3a4a6b'], logo = h('span', { class: 'plogo', 'aria-hidden': 'true', text: lg[0] }); logo.style.setProperty('--pl', lg[1]);
-    var st = provStatus(p), dl = h('datalist', { id: 'dl-' + p.id }); (p.models || []).forEach(function (m) { dl.appendChild(h('option', { value: m })); });
-    var model = h('input', { class: 'in', list: 'dl-' + p.id, spellcheck: 'false', value: draft.models[p.id] || p.model || '', 'aria-label': p.label + ' model' });
+    var st = provStatus(p);
+    var mlist = liveModels[p.id] || p.models || [];
+    var model = h('input', { class: 'in', style: 'margin-top:6px', placeholder: 'or type a model ID', spellcheck: 'false', value: draft.models[p.id] || p.model || '', 'aria-label': p.label + ' model' });
     model.oninput = function () { var v = model.value.trim(), bad = v && !/^[\w.:\/@+-]{1,120}$/.test(v); model.setAttribute('aria-invalid', bad ? 'true' : 'false'); if (v && !bad && v !== p.model) draft.models[p.id] = v; else delete draft.models[p.id]; markDirty(); };
+    var pick = fillPick(h('select', { class: 'in', 'aria-label': p.label + ' models' }), mlist, model);
+    var urlBlock = null;
+    if (p.base_url_env) {
+      var uInp = h('input', { class: 'in', spellcheck: 'false', placeholder: 'https://...', value: (draft.base_urls && draft.base_urls[p.id]) != null ? draft.base_urls[p.id] : (p.base_url || ''), 'aria-label': p.label + ' base URL' });
+      uInp.oninput = function () { var uv = uInp.value.trim(); if (uv !== (p.base_url || '')) draft.base_urls[p.id] = uv; else delete draft.base_urls[p.id]; markDirty(); };
+      urlBlock = h('div', {}, h('label', { class: 'lbl', text: 'Endpoint Base URL' }), uInp);
+    }
+    var chk = h('button', { class: 'btn sm', type: 'button', text: 'Load models', title: 'Check API key & fetch live models' });
+    chk.onclick = function () { checkProviderModels(p); };
     var test = h('button', { class: 'btn sm', type: 'button', text: provTest[p.id] && provTest[p.id].state === 'testing' ? 'Testing...' : 'Test connection', title: p.has_key ? 'Send a tiny real request to ' + p.label : 'Save a key first' });
-    test.disabled = !p.has_key || !!draft.remove[p.id] || (provTest[p.id] && provTest[p.id].state === 'testing'); test.onclick = function () { testProvider(p); };
+    test.disabled = (!p.has_key && !draft.keys[p.id]) || !!draft.remove[p.id] || (provTest[p.id] && provTest[p.id].state === 'testing');
+    test.onclick = function () {
+      if (draft.keys[p.id]) {
+        provTest[p.id] = { state: 'testing' }; renderSettings();
+        sendRaw('PROVIDER_TEST:' + JSON.stringify({ id: p.id, model: draft.models[p.id] || p.model, api_key: draft.keys[p.id], base_url: (draft.base_urls && draft.base_urls[p.id]) || p.base_url || null }));
+      } else testProvider(p);
+    };
     var link = p.help ? h('a', { class: 'link', href: 'https://' + p.help.replace(/^https?:\/\//, ''), target: '_blank', rel: 'noopener noreferrer', text: 'Get API key \u2197' }) : h('span', {});
-    box.appendChild(h('div', { class: 'panel pc' }, h('div', { class: 'hd' }, logo, h('div', {}, h('b', { text: p.label }), h('small', { text: act === p.id ? 'In use for every request' : (p.model || '') })), h('span', { class: 'pill ' + (st[0] || ''), text: st[1] })),
-      h('div', {}, h('label', { class: 'lbl', text: 'API key' }), keyBlock(p), moreKeys(p)), h('div', {}, h('label', { class: 'lbl', text: 'Model' }), model), dl,
-      h('div', { class: 'acts' }, link, test), testLine(p)));
+    var freeTag = p.free_tier ? h('span', { class: 'pill', text: 'Free tier', style: 'margin-right:6px' }) : null;
+    box.appendChild(h('div', { class: 'panel pc' }, h('div', { class: 'hd' }, logo, h('div', {}, h('b', { text: p.label }), h('small', { text: act === p.id ? 'In use for every request' : (p.model || '') })), freeTag, h('span', { class: 'pill ' + (st[0] || ''), text: st[1] })),
+      h('div', {}, h('label', { class: 'lbl', text: 'API key' }), keyBlock(p), moreKeys(p)), urlBlock, h('div', {}, h('label', { class: 'lbl', text: 'Model (' + mlist.length + ' available)' }), pick, model),
+      h('div', { class: 'acts' }, link, chk, test), testLine(p)));
   });
+  renderFeatureAiPanel();
   var ou = $('olUrl'), om = $('olModel'); ou.value = (snap.ollama && snap.ollama.url) || ''; om.value = (snap.ollama && snap.ollama.model) || '';
   ou.oninput = function () { draft.ollama_url = ou.value.trim() && ou.value.trim() !== snap.ollama.url ? ou.value.trim() : null; markDirty(); }; om.oninput = function () { draft.ollama_model = om.value.trim() && om.value.trim() !== snap.ollama.model ? om.value.trim() : null; markDirty(); };
   $('olBadge').textContent = act === 'ollama' ? 'In use' : 'Local'; $('olBadge').className = 'badge' + (act === 'ollama' ? ' act' : ' no');
@@ -1239,7 +1357,7 @@ $('routeSeg').querySelectorAll('button').forEach(function (b) { b.onclick = func
 $('routeSel').onchange = function () { draft.active = this.value === snap.active ? null : this.value; renderSettings(); markDirty(); };
 $('discard').onclick = function () { clearDraft(); renderSettings(); markDirty(); };
 $('save').onclick = function () {
-  var pl = {}; if (Object.keys(draft.keys).length) pl.keys = draft.keys; if (Object.keys(draft.add_keys).length) pl.add_keys = draft.add_keys; if (Object.keys(draft.models).length) pl.models = draft.models; if (Object.keys(draft.remove).length) pl.remove = Object.keys(draft.remove); if (draft.active != null) pl.active = draft.active;
+  var pl = {}; if (Object.keys(draft.keys).length) pl.keys = draft.keys; if (Object.keys(draft.add_keys).length) pl.add_keys = draft.add_keys; if (Object.keys(draft.models).length) pl.models = draft.models; if (Object.keys(draft.base_urls || {}).length) pl.base_urls = draft.base_urls; if (Object.keys(draft.remove).length) pl.remove = Object.keys(draft.remove); if (draft.active != null) pl.active = draft.active;
   if (draft.ollama_url != null) pl.ollama_url = draft.ollama_url; if (draft.ollama_model != null) pl.ollama_model = draft.ollama_model; if (Object.keys(draft.behavior).length) pl.behavior = draft.behavior; if (draft.orb_style != null) pl.orb_style = draft.orb_style;
   if (DEMO) { toast('Demo mode', 'Nothing was saved.', 'var(--orange)'); return; }
   if (sendRaw('SAVE_SETTINGS:' + JSON.stringify(pl))) { this.disabled = true; this.textContent = 'Applying...'; document.querySelectorAll('#prov input[type=password]').forEach(function (i) { i.value = ''; }); }
@@ -1503,6 +1621,11 @@ function showView(v) {
   closeMenu(); markDirty(); if (DASH_SECTIONS.indexOf(v) >= 0) loadDash(v); else if (v === 'home') setTimeout(function () { drawAll(); renderFeed(); }, 30); else if (v === 'features') { if (DEMO) onFeatures(DEMO_FEATURES); else { renderFeatures(); if (ws && wsAuthed && ws.readyState === 1) ws.send('GET_FEATURES'); } } else if (!snap && ws && ws.readyState === 1) ws.send('GET_SETTINGS');
 }
 document.querySelectorAll('.nav').forEach(function (n) { n.onclick = function () { showView(n.dataset.v); }; });
+function openFromAddress() {                      // http://localhost:8766/#settings/providers opens that page
+  var at = location.hash.slice(1).split('/'); if (!/^\w+$/.test(at[0] || '') || !document.querySelector('.nav[data-v="' + at[0] + '"]')) return;
+  showView(at[0]); if (/^\w+$/.test(at[1] || '') && document.querySelector('#sl button[data-s="' + at[1] + '"]')) showSection(at[1]);
+}
+window.addEventListener('hashchange', openFromAddress); window.addEventListener('load', openFromAddress);
 function closeMenu() { $('sidebar').classList.remove('open'); $('scrim').classList.remove('on'); }
 $('menuBtn').onclick = function () { $('sidebar').classList.add('open'); $('scrim').classList.add('on'); }; $('scrim').onclick = closeMenu;
 function pop(btn, el) { var open = !el.classList.contains('on'); document.querySelectorAll('.pop').forEach(function (p) { p.classList.remove('on'); }); document.querySelectorAll('[aria-haspopup]').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); }); if (open) { el.classList.add('on'); btn.setAttribute('aria-expanded', 'true'); } }

@@ -4,7 +4,16 @@ Build jobs create a workspace folder (and run ``git init`` in it) under
 ``Config.CODE_OUTPUT_DIR``, which defaults to the user's Downloads folder. Without this
 fixture every test run left new ``full-stack-web-app-<id>`` folders there.
 """
+import os
+
 import pytest
+
+# The developer's real API keys never reach a test. This has to happen before the first import of utils.config: a value that
+# is already set, even an empty one, wins over the .env file.
+for _pid in ("GROQ", "GEMINI", "OPENAI", "DEEPSEEK", "ANTHROPIC", "MISTRAL", "OPENROUTER", "CLOUDFLARE", "NVIDIA", "CEREBRAS",
+             "SAMBANOVA", "COHERE", "TOGETHER", "CUSTOM_AI"):
+    for _n in range(1, 21):
+        os.environ[f"{_pid}_API_KEY" + (f"_{_n}" if _n > 1 else "")] = ""
 
 
 @pytest.fixture(autouse=True)

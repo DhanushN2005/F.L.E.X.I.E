@@ -45,9 +45,10 @@ def told(did: list) -> str:
     for a in did:
         name = a["name"] or (a["text"] if a["kind"] in ("keys", "go") else "")
         line = f"{words[a['kind']]} {name}" if name and a["kind"] in words else ""
-        if line and line not in out:
+        if line:
             out.append(line)
-    return ", ".join(out[-4:])
+    counted = [line + (f" {out.count(line)} times" if out.count(line) > 1 else "") for line in dict.fromkeys(out)]
+    return ", ".join(counted[-4:])
 
 
 def admits(final: str) -> bool:

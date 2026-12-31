@@ -695,6 +695,31 @@ def ensure_web_bridge(orch) -> bool:
     return ensure_bridge()
 
 
+# address in the dashboard -> (its name, the words people use for it)
+DASHBOARD_PAGES = {
+    "settings/providers": ("AI providers", "ai provider providers api key keys model models"),
+    "settings/behavior": ("Behavior settings", "behavior behaviour"),
+    "settings/appearance": ("Appearance settings", "appearance theme look display"),
+    "settings/connection": ("Connection settings", "connection"),
+    "settings": ("Settings", "setting settings preferences options"),
+    "features": ("Features", "feature features"),
+    "builds": ("Builds", "build builds jobs"),
+    "memory": ("Memory", "memory memories"),
+    "usage": ("Usage and cost", "usage cost costs spending"),
+    "routines": ("Routines", "routine routines"),
+    "timeline": ("Timeline", "timeline history"),
+    "models3d": ("3D models", "3d models"),
+}
+
+
+def dashboard_page(text: str) -> str:
+    """The dashboard page a sentence names ('' = the start page). The page most words point at; the exact one before
+    the general one."""
+    said = set(re.findall(r"\w+", (text or "").lower()))
+    best = max(DASHBOARD_PAGES, key=lambda k: len(said & set(DASHBOARD_PAGES[k][1].split())))
+    return best if said & set(DASHBOARD_PAGES[best][1].split()) else ""
+
+
 def handle_open_web_ui(orch, c):
     """Open the web UI dashboard, auto-starting the bridge if it isn't running.
 
@@ -703,7 +728,11 @@ def handle_open_web_ui(orch, c):
     """
     try:
         ensure_web_bridge(orch)
-        webbrowser.open(WEB_UI_URL)
+        page = dashboard_page(c)
+        webbrowser.open(f"{WEB_UI_URL}/#{page}" if page else WEB_UI_URL)
+        if page:
+            orch.speak(f"Opened {DASHBOARD_PAGES[page][0]} in the web UI.")
+            return True
         orch.speak("Web UI opened. Type or speak anything in the dashboard and I will handle it.")
         return True
     except Exception as e:

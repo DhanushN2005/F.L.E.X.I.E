@@ -29,6 +29,14 @@ from core.agent import injection
 from core.agent.loop_guard import LoopGuard
 from core.agent.tools import MAX_OBSERVATION, Tool, ToolResult, build_tools, catalog_text, validate_args
 
+
+def answered_locally(reset: bool = False) -> bool:
+    """The last model reply in this thread came from the model on this PC (core/brain.py)."""
+    import sys
+    brain_module = sys.modules.get("core.brain")        # not imported here: the loop also runs with other brains
+    return bool(brain_module and brain_module.answered_locally(reset))
+
+
 logger = logging.getLogger("Flexie.Agent")
 
 MAX_STEPS = 6
@@ -36,6 +44,7 @@ MAX_STEPS = 6
 BUDGET_SECONDS = 60.0
 UI_MAX_STEPS = 14          # interactive mode: look, act, look again...
 UI_BUDGET_SECONDS = 150.0
+SOON_SECONDS = 10.0        # an online model free again within this time is worth waiting for
 RATE_WAIT_SECONDS = 20.0   # free cloud tiers allow ~2 screen steps a minute: wait instead of giving up
 MAX_RATE_WAITS = 3
 PENDING_TTL_SECONDS = 180.0
@@ -496,6 +505,9 @@ def _live_step(orch, brain, tools: dict[str, Tool], prompt: str, transcript: lis
         from core.ui import mode as ui_mode
         if not ui_mode.active(orch) or ui_mode.frame_for_agent(orch):
             return "", None
+        from core.feature_ai import resolve_for
+        if resolve_for():
+            return "", None                             # the user chose an AI for this: the normal call asks that one
         system = ui_mode.UI_SYSTEM + ui_mode.windows_text(orch) + ui_mode.app_notes_text()
     except Exception:  # noqa: BLE001
         return "", None
@@ -561,11 +573,87 @@ def _ask_model(orch, brain, prompt: str, query: str = "") -> str | None:
 def run(orch, text: str, tools: dict[str, Tool] | None = None, brain=None, transcript: list[str] | None = None,
         max_steps: int = MAX_STEPS, budget_seconds: float = BUDGET_SECONDS, dry_run: bool = False) -> AgentResult:
     """Run the loop for one user request (or resume it with ``transcript`` after the user answered a question)."""
+    from core.feature_ai import feature_scope
     try:
-        return _run(orch, text, tools, brain, transcript, max_steps, budget_seconds, dry_run)
+        with feature_scope("agent_planner"):
+            return _run(orch, text, tools, brain, transcript, max_steps, budget_seconds, dry_run)
     finally:
         from core.ui import mode as ui_mode
         ui_mode.show_status(orch, "")                   # the task is over: the status bar goes (also after "stop")
+
+
+def _local_step(orch, brain, prompt: str) -> str:
+    """Every online model is at its limit: the next step from the model on this PC ('' when it cannot, or when an online
+    one is free again so soon that waiting is better)."""
+    back = getattr(brain, "online_back_in", None)
+    ask = getattr(brain, "_ask_local_engine", None)
+    if not callable(back) or not callable(ask):
+        return ""
+    try:
+        wait = float(back())
+        if wait <= SOON_SECONDS:
+            return ""
+        from core.inference.ollama import runs_on_gpu
+        from core.ui import mode as ui_mode
+        if not runs_on_gpu():
+            return ""
+        if time.monotonic() - getattr(orch, "_local_note", -1e9) > 300:
+            orch._local_note = time.monotonic()
+            _say(orch, "My online AI is at its limit, so I'm using the one on this PC. It is slower and I'll ask more often.")
+        reply = ask(prompt, ui_mode.UI_SYSTEM + ui_mode.windows_text(orch) + ui_mode.app_notes_text(), UI_MAX_TOKENS,
+                    timeout=60.0)
+        return reply if isinstance(reply, str) else ""
+    except Exception as e:  # noqa: BLE001
+        logger.info("local step failed: %s", type(e).__name__)
+        return ""
+
+
+def _one_careful_action(action: dict | None) -> dict | None:
+    """The local model gets one action at a time: the first of a list."""
+    items = (action or {}).get("tools")
+    if isinstance(items, list) and items and isinstance(items[0], dict):
+        return {"tool": items[0].get("tool"), "args": items[0].get("args") or {}}
+    return action
+
+
+def _careful_question(orch, name: str, args: dict, text: str) -> str:
+    try:
+        from core.ui import careful
+        from core.ui import mode as ui_mode
+        return careful.question(name, args, ui_mode._snap(orch), (orch.ui_mode or {}).get("did") or [], text)
+    except Exception:  # noqa: BLE001 - the window cannot be read: the tool itself will say so
+        return ""
+
+
+def _local_finished(orch, brain, text: str) -> str:
+    """'' or the closing sentence, when the local model finds nothing missing after an action."""
+    try:
+        from core.ui import careful
+        from core.ui import mode as ui_mode
+        done, snap = ui_mode.did_text(orch), ui_mode._snap(orch)
+        if not careful.still_open(text, (orch.ui_mode or {}).get("did") or [], snap) and \
+                careful.finished(brain, text, done, snap.text()):
+            return f"Done: I {done}."
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _tried_words(orch) -> str:
+    """Something was pressed and nothing came of it: say so instead of ending in silence ('' when nothing was tried)."""
+    from core.ui import mode as ui_mode
+    done = ui_mode.did_text(orch)
+    return f"I {done}, but it did not work, so I stopped." if done else ""
+
+
+def _left_words(orch) -> str:
+    """Two suggestions were refused: what was done until here, and what the screen says against it."""
+    from core.ui import mode as ui_mode
+    done = ui_mode.did_text(orch)
+    if not done:
+        return "Okay, I stopped. I didn't change anything."
+    wrong = [f.why for f in ui_mode.doubts(orch, done) if f.hard]
+    return f"Okay, I stopped there. So far I {done}." + (f" But {wrong[0]}." if wrong else "")
 
 
 def _loop_words(orch) -> str:
@@ -620,6 +708,8 @@ def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_secon
     waits = 0
     claim_checked = False
     doubted = False
+    closing = ""
+    noes = 0
     if ui_on and getattr(orch, "ui_mode", None):
         if len(transcript) == 1 or not orch.ui_mode.get("did"):
             ui_mode.new_task(orch)
@@ -649,13 +739,27 @@ def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_secon
                               + " / ".join(said))
 
         prompt = _build_prompt(orch, tools, transcript, text)
-        raw, live = _live_step(orch, brain, tools, prompt, transcript, guard, epoch) if ui_on and not dry_run else ("", None)
-        if live is None and not raw:
+        raw, live = _live_step(orch, brain, tools, prompt, transcript, guard, epoch) \
+            if ui_on and not dry_run and not closing else ("", None)
+        careful = False                                 # the model on this PC decided this step (core/ui/careful.py)
+        finished = bool(closing)
+        if closing:
+            raw, closing = json.dumps({"final": closing}), ""
+        elif live is None and not raw:
+            answered_locally(reset=True)
             raw = _ask_model(orch, brain, prompt, text)
-        if time.monotonic() - started > budget_seconds and did_something:
+            careful = ui_on and bool(raw) and answered_locally()
+            if not raw and ui_on and not dry_run:
+                raw = _local_step(orch, brain, prompt)
+                careful = bool(raw)
+        if careful:                                     # {"args": {"}}: seen live for tools without arguments
+            raw = re.sub(r'("args"\s*:\s*\{)\s*"\s*\}', r"\1}", raw)
+        if time.monotonic() - started > budget_seconds and did_something and not finished:
             _say(orch, "That is taking too long, so I stopped. Tell me which part you want me to retry.")
             return AgentResult(True, "timeout")
         action, parse_err = parse_action_with_error(raw) if raw else (None, "empty reply")
+        if careful:
+            action = _one_careful_action(action)
         if live is not None and (action is None or not isinstance(action.get("tools"), list)):
             action = {"tools": []}                      # its steps already ran; the rest of the reply is not needed
         if not raw and ui_on and waits < MAX_RATE_WAITS and \
@@ -688,6 +792,10 @@ def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_secon
                 if stop is not None and stop.wait(SHORT_WAIT_SECONDS):
                     return AgentResult(True, "stopped")
                 continue
+            if ui_on and not did_something and raw and (careful or _tried_words(orch)):
+                _say(orch, _tried_words(orch) or "I couldn't work out how to do that on this screen, so I stopped. I didn't "
+                                                 "change anything.")
+                return AgentResult(True, "unparsable")
             if not did_something:
                 if not raw and not dry_run and _slow_model_ok(orch):
                     if not ui_on and _plan_on_this_pc(orch, text):
@@ -821,6 +929,19 @@ def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_secon
         if recent.count(sig) == 2:
             transcript.append("SYSTEM: you already made this exact call. Do not repeat it; use the result or finish.")
 
+        if careful:
+            asks = _careful_question(orch, name, args, text)
+            if asks:
+                from core.ui import mode as ui_mode
+                if not ui_mode._confirm(orch, asks):
+                    noes += 1
+                    if noes < 2 and not _stopped(orch, epoch):          # one wrong idea does not end the task
+                        transcript.append("OBSERVATION: error - not done: the user said no to that. Do not try it again. If "
+                                          "another control does exactly what was asked, use it; otherwise finish and say "
+                                          "what could not be done.")
+                        continue
+                    _say(orch, _left_words(orch))
+                    return AgentResult(True, "waiting_for_user")
         from core import ui_events
         _n = sum(1 for line in transcript if line.startswith("ASSISTANT: {\"tool\""))
         _label = str(args.get("command") or args.get("query") or args.get("text") or name) if isinstance(args, dict) else name
@@ -856,6 +977,12 @@ def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_secon
             if ui_on:
                 _say_refused(orch, transcript)
             return AgentResult(True, "waiting_for_user")
+        if careful and result.ok and tool.risk != "read":
+            if name == "ui_type":
+                transcript.append("SYSTEM: the text is in the box, but nothing was sent, searched or saved yet. If the "
+                                  "request needs that, press Enter (ui_keys) or the right button now. If not, finish.")
+            else:
+                closing = _local_finished(orch, brain, text)
 
     _say(orch, "I could not finish that within the step limit. Tell me what is still missing and I will continue.")
     return AgentResult(True, "max_steps")

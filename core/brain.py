@@ -12,7 +12,7 @@ from urllib.request import Request, urlopen
 # path was removed. Heavy/optional modules (PIL, requests, groq, openai, anthropic) are also
 # imported only where they are used.
 from core import key_router
-from core.llm_providers import build_gemini_client, gemini_generate
+from core.llm_providers import build_gemini_client, gemini_generate, reply_options
 from core.persona import SELF_FACTS, compose_system_prompt
 from core.security.credential_stripper import strip as _strip_creds
 from core.security.credential_stripper import strip_messages as _strip_messages
@@ -102,14 +102,14 @@ def _safe(err) -> str:
 
 
 _FB_LOCK = threading.Lock()
+_SOURCE = threading.local()             # .local: the last answer in this thread came from the model on this PC
 
 
-def _brief_thinking(label: str, model: str, max_tokens: int | None) -> dict:
-    """gpt-oss models think inside max_tokens: with a short limit nothing was left for the answer (seen live: an empty
-    reply, "Failed to validate JSON"). Short replies ask for brief thinking and get a little more room."""
-    if label != "groq" or "gpt-oss" not in (model or "") or not max_tokens or max_tokens > 1000:
-        return {}
-    return {"extra_body": {"reasoning_effort": "low"}, "max_tokens": max_tokens + 300}
+def answered_locally(reset: bool = False) -> bool:
+    was = bool(getattr(_SOURCE, "local", False))
+    if reset:
+        _SOURCE.local = False
+    return was
 
 
 class Brain:
@@ -120,12 +120,22 @@ class Brain:
         self.gemini_model = None
         self.gemini_chat = None
         self.gemini_new_client = None
-        self.gemini_model_name = getattr(Config, 'GEMINI_MODEL', 'gemini-2.0-flash')
+        self.gemini_model_name = getattr(Config, 'GEMINI_MODEL', 'gemini-flash-latest')
         self.groq_client = None
         self.openai_client = None
         self.deepseek_client = None
         self.anthropic_client = None
         self.mistral_client = None
+        self.together_client = None
+        self.openrouter_client = None
+        self.nvidia_client = None
+        self.cerebras_client = None
+        self.sambanova_client = None
+        self.cloudflare_client = None
+        self.cohere_client = None
+        self.custom_client = None
+        self._slot_clients: dict = {}
+        self._slot_clients_lock = threading.Lock()
         self.system_prompt = compose_system_prompt(Config.SYSTEM_PROMPT_STANDARD) + "\n\n" + SELF_FACTS
         _skills = discover_skills()
         if _skills:
@@ -197,27 +207,35 @@ class Brain:
                 logger.warning("[Groq Init Error]: %s - Groq API will be disabled.", _safe(e))
                 self.groq_client = None
         # Gemini: the SDK is imported and the client built lazily on first use (_get_gemini_client).
-        self.gemini_model_name = getattr(Config, 'GEMINI_MODEL', 'gemini-2.0-flash')
+        self.gemini_model_name = getattr(Config, 'GEMINI_MODEL', 'gemini-flash-latest')
         self.gemini_new_client = None
         self.gemini_model = None
         self.gemini_chat = None
         self._gemini_failed_key = None
         self._gemini_enabled = bool(key_router.provider_keys("gemini"))
-        # OpenAI + DeepSeek + Mistral (OpenAI-compatible)
-        self.openai_client = self.deepseek_client = self.mistral_client = None
+        # OpenAI + DeepSeek + Mistral + Free OpenAI-compatible cloud providers
+        _EXTRA_OA = ("openai", "deepseek", "mistral", "openrouter", "nvidia", "cerebras", "sambanova", "cloudflare", "cohere", "together", "custom")
+        for pid in _EXTRA_OA:
+            setattr(self, f"{pid}_client", None)
         try:
             from openai import OpenAI
         except ImportError as _e:
             logging.debug("[core/brain.py] openai not installed: %s", _e)
             OpenAI = None
         if OpenAI is not None:
-            for pid, base in (("openai", None), ("deepseek", "https://api.deepseek.com"), ("mistral", "https://api.mistral.ai/v1")):
+            for pid in _EXTRA_OA:
+                base = Config.get_base_url(pid) if pid != "openai" else None
+                if pid in ("cloudflare", "custom") and not base:
+                    continue
                 attr, more = f"{pid}_client", ({"base_url": base} if base else {})
                 try:
                     setattr(self, attr, key_router.client_for(
                         pid, lambda k, more=more: OpenAI(api_key=k, max_retries=0, timeout=timeout, **more)))
                 except Exception as _e:
                     logging.debug("[core/brain.py] %s init failed: %s: %s", attr, type(_e).__name__, _e)
+        with getattr(self, "_slot_clients_lock", threading.Lock()):
+            if hasattr(self, "_slot_clients"):
+                self._slot_clients.clear()
         # Anthropic
         self.anthropic_client = None
         if key_router.provider_keys("anthropic"):
@@ -274,9 +292,8 @@ class Brain:
     def _cloud_providers(self) -> list[str]:
         """Configured cloud providers in fallback order."""
         names = []
-        for name, attr in (("groq", "groq_client"), ("openai", "openai_client"), ("deepseek", "deepseek_client"),
-                           ("mistral", "mistral_client")):
-            if getattr(self, attr, None):
+        for name in ("groq", "openai", "deepseek", "mistral", "openrouter", "nvidia", "cerebras", "sambanova", "cloudflare", "cohere", "together", "custom"):
+            if getattr(self, f"{name}_client", None):
                 names.append(name)
         if getattr(self, "_gemini_enabled", False) or getattr(self, "gemini_new_client", None) is not None:
             names.append("gemini")
@@ -457,22 +474,148 @@ class Brain:
         return "\n".join(lines)
 
     def _provider_for_client(self, client) -> str:
-        if client is not None and client is getattr(self, "groq_client", None):
-            return "groq"
-        if client is not None and client is getattr(self, "deepseek_client", None):
-            return "deepseek"
-        if client is not None and client is getattr(self, "mistral_client", None):
-            return "mistral"
+        if client is not None:
+            for name in ("groq", "deepseek", "mistral", "openrouter", "nvidia", "cerebras", "sambanova", "cloudflare", "cohere", "together", "custom"):
+                if client is getattr(self, f"{name}_client", None):
+                    return name
         return "openai"
 
+    def _client_for_slot(self, pid: str, key_slot: int):
+        """Return a cached SDK client bound to ``pid`` and 1-based ``key_slot``."""
+        pid = (pid or "").lower()
+        key = key_router.slot_key(pid, int(key_slot or 1))
+        if not key:
+            return getattr(self, "gemini_new_client" if pid == "gemini" else f"{pid}_client", None)
+        if int(key_slot or 1) == 1:
+            existing = getattr(self, "gemini_new_client" if pid == "gemini" else f"{pid}_client", None)
+            if existing is not None and not isinstance(existing, key_router.KeyRing):
+                return existing
+        cache_key = (pid, int(key_slot or 1), key)
+        lock = getattr(self, "_slot_clients_lock", None) or threading.Lock()
+        store = self.__dict__.setdefault("_slot_clients", {})
+        with lock:
+            if cache_key in store:
+                return store[cache_key]
+        timeout = self._request_timeout()
+        cli = None
+        if pid == "groq":
+            from groq import Groq
+            cli = Groq(api_key=key, max_retries=0, timeout=timeout)
+        elif pid == "gemini":
+            cli = build_gemini_client(key, timeout)
+        elif pid == "anthropic":
+            import anthropic
+            cli = anthropic.Anthropic(api_key=key, max_retries=0, timeout=timeout)
+        else:
+            from openai import OpenAI
+            base = Config.get_base_url(pid) if pid != "openai" else None
+            kw = {"api_key": key, "max_retries": 0, "timeout": timeout}
+            if base:
+                kw["base_url"] = base
+            cli = OpenAI(**kw)
+        with lock:
+            store[cache_key] = cli
+        return cli
+
+    @staticmethod
+    def _limit_name(model: str, slot: int) -> str:
+        return model if slot <= 1 else f"{model}#{slot}"
+
+    def _feature_route(self, feature: str | None = None) -> dict | None:
+        """The AI the user chose for this kind of task. "Local only" wins over it: with Ollama as the only provider, a
+        task given to an online AI stays on this PC."""
+        try:
+            from core import feature_ai
+            route = feature_ai.resolve_for(feature)
+        except Exception:  # noqa: BLE001
+            return None
+        local_only = self._active_provider() == "ollama" or getattr(Config, "ENGINE", "auto") == "ollama"
+        return None if route and local_only and route.get("provider") != "ollama" else route
+
+    def _ask_feature_route(self, route: dict, prompt: str, img_path: str | None, sys_p: str,
+                           max_tokens: int | None, history, accept, json_mode: bool) -> str | None:
+        """Execute a request using a per-feature assigned (provider, key_slot, model)."""
+        pid = str(route.get("provider") or "").lower()
+        model = str(route.get("model") or "").strip()
+        slot = int(route.get("key_slot") or 1)
+        if pid == "ollama":
+            if img_path:
+                return None
+            try:
+                from core.inference import OllamaEngine
+                eng = OllamaEngine(timeout=float(getattr(Config, "LOCAL_LLM_TIMEOUT", 30.0)))
+                if not eng.available():
+                    return None
+                res = eng.generate(
+                    self._build_messages(sys_p, prompt, history),
+                    model=model or getattr(Config, "OLLAMA_MODEL", None),
+                    max_tokens=max_tokens or 2048,
+                )
+                if accept(res.text):
+                    _SOURCE.local = True
+                    return res.text
+            except Exception as e:
+                logger.debug("[FeatureAI] ollama call failed: %s", _safe(e))
+            return None
+        if img_path and pid != "gemini":
+            return None
+        if not is_online():
+            return None
+        cli = self._client_for_slot(pid, slot)
+        if cli is None:
+            return None
+        mod = model or Config.get_model(pid)
+        fb, limited = self._fallback(), self._limit_name(mod, slot)
+        if pid in ("gemini", "anthropic"):              # the others are checked in _ask_openai_compatible
+            admitted, why = fb.admit(pid, limited)
+            if not admitted:
+                logger.info("[FeatureAI] skipping %s (%s): %s", pid, mod, why)
+                return None
+        try:
+            if pid == "gemini":
+                history_text = self._history_as_text(history)
+                text_in = f"Recent conversation:\n{history_text}\n\nUser: {prompt}" if history_text else prompt
+                text_in, clean_sys = _strip_creds(text_in), _strip_creds(sys_p)
+                with track_llm("gemini", mod, prompt_text=clean_sys + "\n" + text_in) as call:
+                    resp = gemini_generate(cli, mod, text_in, clean_sys, max_tokens, None, img_path)
+                    text = getattr(resp, "text", None) or ""
+                    if not text.strip():
+                        call.fail("EmptyResponse")
+                        return None
+                    call.done(text, getattr(resp, "usage_metadata", None))
+                fb.succeeded(pid, limited)
+                return text if accept(text) else None
+            if pid == "anthropic":
+                a_messages = _strip_messages(self._build_messages("", prompt, history))
+                clean_sys = _strip_creds(sys_p)
+                with track_llm("anthropic", mod, prompt_text=clean_sys + "\n" + messages_text(a_messages)) as call:
+                    resp = cli.messages.create(model=mod, max_tokens=max_tokens or 2048, system=clean_sys,
+                                               messages=a_messages, timeout=self._request_timeout())
+                    text = "".join([b.text for b in resp.content if hasattr(b, "text")])
+                    if not text.strip():
+                        call.fail("EmptyResponse")
+                        return None
+                    call.done(text, getattr(resp, "usage", None))
+                fb.succeeded(pid, limited)
+                return text if accept(text) else None
+            text = self._ask_openai_compatible(cli, mod, prompt, sys_p, max_tokens, history, json_mode, label=pid, slot=slot)
+            return text if accept(text) else None
+        except Exception as e:
+            logger.warning("[FeatureAI %s/%s] failed: %s", pid, model, _safe(e))
+            self._cloud_failed(pid, limited, e)
+            return None
+
     # ------------------------------------------------------------------ single-provider calls
-    def _ask_openai_compatible(self, client, model: str, prompt: str, sys_p: str, max_tokens: int | None = None, history=None, json_mode: bool = False) -> str | None:
-        """One OpenAI-style call (OpenAI, DeepSeek, Mistral, Groq). None on error or empty reply."""
+    def _ask_openai_compatible(self, client, model: str, prompt: str, sys_p: str, max_tokens: int | None = None, history=None, json_mode: bool = False,
+                               label: str = "", slot: int = 1) -> str | None:
+        """One OpenAI-style call (Groq, OpenAI, DeepSeek, OpenRouter...). None on error or empty reply. ``slot``: the key
+        used; each further key has limits of its own."""
         if not client:
             return None
-        label = self._provider_for_client(client)
+        label = label or self._provider_for_client(client)
         fb = self._fallback()
-        admitted, why = fb.admit(label, model)
+        limited = self._limit_name(model, slot)
+        admitted, why = fb.admit(label, limited)
         if not admitted:
             logger.info("[Fallback] skipping %s (%s): %s", label, model, why)
             return None
@@ -480,11 +623,9 @@ class Brain:
             # credentials never leave the machine in a cloud prompt
             messages = _strip_messages(self._build_messages(sys_p, prompt, history))
             kwargs = dict(model=model, messages=messages, timeout=self._request_timeout())
-            if max_tokens is not None:
-                kwargs["max_tokens"] = max_tokens
             if json_mode:
                 kwargs["response_format"] = {"type": "json_object"}
-            kwargs.update(_brief_thinking(label, model, max_tokens))
+            kwargs.update(reply_options(label, model, max_tokens))
             with track_llm(label, model, messages=kwargs["messages"]) as call:
                 try:
                     resp = client.chat.completions.create(**kwargs)
@@ -500,12 +641,12 @@ class Brain:
                     call.fail("EmptyResponse")
                     return None
                 call.done(text, getattr(resp, "usage", None))
-            fb.succeeded(label, model)
+            fb.succeeded(label, limited)
             return text
         except Exception as e:
             logging.debug("[core/brain.py] %s call failed: %s: %s", label, type(e).__name__, e)
             logger.warning("[%s Error (%s)]: %s", label, model, _safe(e))
-            self._cloud_failed(label, model, e)
+            self._cloud_failed(label, limited, e)
             return None
 
     def _ask_anthropic(self, prompt: str, sys_p: str, history=None, max_tokens: int | None = None) -> str | None:
@@ -585,17 +726,25 @@ class Brain:
                     return None
         return None
 
-    def _provider_sig(self):
+    def _provider_sig(self, feature: str | None = None):
         """What can change an answer besides the prompt: provider choice, engine and model names.
         Part of the cache key so switching provider/model never replays another model's answer."""
         names = ("GROQ_MODEL", "OPENAI_MODEL", "OLLAMA_MODEL", "DEEPSEEK_MODEL", "MISTRAL_MODEL",
-                 "GEMINI_MODEL", "ANTHROPIC_MODEL")
+                 "GEMINI_MODEL", "ANTHROPIC_MODEL", "OPENROUTER_MODEL", "NVIDIA_MODEL", "CEREBRAS_MODEL",
+                 "SAMBANOVA_MODEL", "CLOUDFLARE_MODEL", "COHERE_MODEL", "TOGETHER_MODEL", "CUSTOM_AI_MODEL")
         try:
             active = self._active_provider()
         except Exception:
             active = "auto"
+        f_sig = None
+        try:
+            r = self._feature_route(feature)
+            if r:
+                f_sig = (r.get("provider"), r.get("model"), r.get("key_slot"), bool(r.get("strict")))
+        except Exception:
+            f_sig = None
         return (active, str(getattr(Config, "ENGINE", "auto")),
-                tuple(str(getattr(Config, n, "") or "") for n in names))
+                tuple(str(getattr(Config, n, "") or "") for n in names), f_sig)
 
     @staticmethod
     def _img_sig(img_path):
@@ -605,7 +754,7 @@ class Brain:
         except OSError:
             return None
 
-    def _cache_key(self, prompt, img_path, system_override, use_chat, use_rag, max_tokens, history):
+    def _cache_key(self, prompt, img_path, system_override, use_chat, use_rag, max_tokens, history, feature: str | None = None):
         """None means "do not cache": time-sensitive prompts and unreadable images."""
         if _TIME_SENSITIVE.search(str(prompt or "")):
             return None
@@ -615,7 +764,7 @@ class Brain:
             if img is None:
                 return None
         return (prompt, system_override or self.system_prompt, use_rag, max_tokens,
-                self._history_key(history), img, bool(use_chat), self._provider_sig())
+                self._history_key(history), img, bool(use_chat), self._provider_sig(feature) if feature else self._provider_sig())
 
     def _cache_get(self, key):
         ttl = getattr(self, "_cache_ttl", 45.0)
@@ -658,7 +807,7 @@ class Brain:
                     break
 
     # ------------------------------------------------------------------ ask
-    def ask(self, prompt: str, img_path: str | None = None, system_override: str | None = None, use_chat: bool = False, use_rag: bool = True, max_tokens: int | None = None, history=None, expect_json: bool = False, validate=None, skip_local: bool = False, allow_search: bool = True) -> str:
+    def ask(self, prompt: str, img_path: str | None = None, system_override: str | None = None, use_chat: bool = False, use_rag: bool = True, max_tokens: int | None = None, history=None, expect_json: bool = False, validate=None, skip_local: bool = False, allow_search: bool = True, feature: str | None = None) -> str:
         """Query the AI brain, with a short-lived LRU cache and optional RAG.
 
         ``allow_search=False``: when no model answers, return "" instead of a web-search summary (code
@@ -673,7 +822,7 @@ class Brain:
         """
         self._wait_providers()
         gen = self._cache_gen
-        key = self._cache_key(prompt, img_path, system_override, use_chat, use_rag, max_tokens, history)
+        key = self._cache_key(prompt, img_path, system_override, use_chat, use_rag, max_tokens, history, feature=feature)
         if key is not None:
             hit = self._cache_get(key)
             if hit is not None:
@@ -687,6 +836,8 @@ class Brain:
             extra["skip_local"] = True
         if not allow_search:
             extra["allow_search"] = False
+        if feature:
+            extra["feature"] = feature
 
         result = ""
         for attempt in range(2):
@@ -719,7 +870,7 @@ class Brain:
     def _active_provider() -> str:
         return str(getattr(Config, 'ACTIVE_PROVIDER', 'auto') or 'auto').lower()
 
-    def _ask_impl(self, prompt: str, img_path: str | None, system_override: str | None, use_chat: bool, use_rag: bool, max_tokens: int | None = None, history=None, validate=None, skip_local: bool = False, allow_search: bool = True) -> str:
+    def _ask_impl(self, prompt: str, img_path: str | None, system_override: str | None, use_chat: bool, use_rag: bool, max_tokens: int | None = None, history=None, validate=None, skip_local: bool = False, allow_search: bool = True, feature: str | None = None) -> str:
         """Core ask logic (caching is handled by ask()).
 
         Returns an ``_Uncacheable`` string for anything that is not a real model answer.
@@ -796,10 +947,18 @@ class Brain:
 
         active = self._active_provider()
 
+        # Per-feature AI override (provider + key_slot + model assigned in UI)
+        f_route = self._feature_route(feature)
+        if f_route:
+            f_ans = self._ask_feature_route(f_route, prompt, img_path, sys_p, max_tokens, history, accept, json_mode=(validate is not None))
+            if f_ans is not None:
+                return f_ans
+            if f_route.get("strict"):
+                return self._final_failure(prompt, is_online(), validate, invalid, allow_search)
+
         # Local-first: try Ollama before any cloud provider when enabled.
         if not skip_local and not img_path and self._local_first_enabled(active):
-            timeout = float(getattr(Config, "LOCAL_JSON_TIMEOUT", 6.0)) if validate is not None \
-                else float(getattr(Config, "LOCAL_LLM_TIMEOUT", 30.0))
+            timeout = self._local_wait(validate is not None, active)
             local = self._ask_local_engine(prompt, sys_p, max_tokens, history, timeout=timeout)
             if accept(local):
                 return local
@@ -830,14 +989,13 @@ class Brain:
                     for alt in getattr(Config, "GROQ_FALLBACK_MODELS", ()):
                         if alt != main_model:
                             chain.append(("groq", _oc(groq_client, alt)))
-            for pname, attr, cfg, default in (
-                ("openai", "openai_client", "OPENAI_MODEL", "gpt-4o-mini"),
-                ("deepseek", "deepseek_client", "DEEPSEEK_MODEL", "deepseek-chat"),
-                ("mistral", "mistral_client", "MISTRAL_MODEL", "mistral-small-latest"),
+            for pname in (
+                "openai", "deepseek", "mistral", "openrouter", "nvidia",
+                "cerebras", "sambanova", "cloudflare", "cohere", "together", "custom",
             ):
-                client = getattr(self, attr, None)
+                client = getattr(self, f"{pname}_client", None)
                 if client:
-                    chain.append((pname, _oc(client, getattr(Config, cfg, default))))
+                    chain.append((pname, _oc(client, Config.get_model(pname))))
             if getattr(self, "_gemini_enabled", False) or getattr(self, "gemini_new_client", None) is not None:
                 g_call = lambda: self._ask_gemini(prompt, sys_p, max_tokens, history, img_path)  # noqa: E731
                 g_call.fb_model = getattr(self, "_gemini_working_model", None) or getattr(
@@ -970,8 +1128,7 @@ class Brain:
         if done or skip_local or self._local_first_enabled(active):
             return None                         # local-first already asked it (or the caller did) this turn
         done.append(True)
-        timeout = (float(getattr(Config, "LOCAL_JSON_TIMEOUT", 6.0)) if validate is not None
-                   else float(getattr(Config, "LOCAL_LLM_TIMEOUT", 30.0)))
+        timeout = self._local_wait(validate is not None, active)
         local = self._ask_local_engine(prompt, sys_p, max_tokens, history, timeout=timeout)
         if accept(local):
             self._fallback().local_fallback_used += 1
@@ -996,9 +1153,7 @@ class Brain:
         (``stream_options.include_usage``) where the SDK/server supports it.
         """
         kwargs = dict(model=model, messages=messages, stream=True, timeout=self._request_timeout())
-        if max_tokens is not None:
-            kwargs["max_tokens"] = max_tokens
-        kwargs.update(_brief_thinking(label, model, max_tokens))
+        kwargs.update(reply_options(label, model, max_tokens))
         streamed: list[str] = []
         usage = None
         with track_llm(label, model, messages=messages) as call:
@@ -1029,8 +1184,16 @@ class Brain:
             else:
                 call.done("".join(streamed), usage)
 
+    def _whole_reply_cloud_free(self, active: str) -> bool:
+        """Gemini or Claude is set up and free: they are not streamed here, but they still come before the local model."""
+        if active != "auto" or not is_online():
+            return False
+        fb = self._fallback()
+        return any(self._circuit_allows(p) and fb.cooling(p, m) <= 0 for p in ("gemini", "anthropic")
+                   if p in self._cloud_providers() for m in self._models_of(p))
+
     def ask_stream(self, prompt: str, system_override: str | None = None, use_rag: bool = False, max_tokens: int | None = None, history=None,
-                   live_only: bool = False):
+                   live_only: bool = False, feature: str | None = None):
         """Streaming version - yields text chunks as they arrive.
 
         Local-first like ask(). Once the first chunk has been yielded the stream NEVER falls back to a
@@ -1041,6 +1204,16 @@ class Brain:
         otherwise, so the caller makes its normal call (used for on-screen steps, core/agent/live.py).
         """
         self._wait_providers()
+        # If a specific feature/chat route is assigned, use it cleanly (non-streaming single pass -> yields reply)
+        _f_route = self._feature_route(feature)
+        if _f_route and live_only:
+            return                              # not the assigned AI: the caller makes its normal call, which uses it
+        if _f_route:
+            _ans = self.ask(prompt, system_override=system_override, use_rag=use_rag, max_tokens=max_tokens,
+                            history=history, feature=feature)
+            if _ans:
+                yield _ans
+                return
         sys_p = system_override or self.system_prompt
         active = self._active_provider()
         messages = self._build_messages(sys_p, prompt, history)
@@ -1059,12 +1232,13 @@ class Brain:
             local_listed = True
         if is_online():
             rank = key_router.order(active)
-            for name, client, model in sorted((
-                ("groq", getattr(self, "groq_client", None), getattr(self, 'groq_model', getattr(Config, 'GROQ_MODEL', 'openai/gpt-oss-20b'))),
-                ("openai", getattr(self, "openai_client", None), getattr(Config, 'OPENAI_MODEL', 'gpt-4o-mini')),
-                ("deepseek", getattr(self, "deepseek_client", None), getattr(Config, 'DEEPSEEK_MODEL', 'deepseek-chat')),
-                ("mistral", getattr(self, "mistral_client", None), getattr(Config, 'MISTRAL_MODEL', 'mistral-small-latest')),
-            ), key=lambda row: rank.index(row[0])):
+            _rows = [
+                ("groq", getattr(self, "groq_client", None), getattr(self, "groq_model", getattr(Config, "GROQ_MODEL", "openai/gpt-oss-20b"))),
+            ] + [
+                (pname, getattr(self, f"{pname}_client", None), Config.get_model(pname))
+                for pname in ("openai", "deepseek", "mistral", "openrouter", "nvidia", "cerebras", "sambanova", "cloudflare", "cohere", "together", "custom")
+            ]
+            for name, client, model in sorted((r for r in _rows if r[1]), key=lambda row: rank.index(row[0])):
                 if client and active in ("auto", name) and self._circuit_allows(name) and fb.cooling(name, model) <= 0:
                     stream_models[name] = model
                     sources.append((name, lambda n=name, c=client, m=model: self._stream_chat(n, c, m, cloud_messages, max_tokens)))
@@ -1072,7 +1246,8 @@ class Brain:
             usable = [p for p in key_router.order(active) if p in self._cloud_providers()
                       and (active in ("auto", p)) and self._circuit_allows(p)]
             sources = [s for s in sources[:1] if usable and s[0] == usable[0]]
-        elif not local_listed and active in ("auto", "ollama") and self._ollama_available():
+        elif not local_listed and active in ("auto", "ollama") and not self._whole_reply_cloud_free(active) and \
+                self._ollama_available():
             sources.append(("ollama", _local))
             local_listed = True
 
@@ -1110,6 +1285,37 @@ class Brain:
         yield reply
 
     # ------------------------------------------------------------------ local (Ollama)
+    def online_back_in(self) -> float:
+        """Seconds until the first online model may be asked again: 0 = one is free now, inf = there is none (no key, or
+        no internet). Also 0 when the user allows only one online AI: the local model does not step in for that."""
+        active = self._active_provider()
+        route = self._feature_route()
+        if active not in ("auto", "ollama") or (route and route.get("strict") and route.get("provider") != "ollama"):
+            return 0.0
+        names = [p for p in self._cloud_providers() if active in ("auto", p)]
+        if not names or not is_online():
+            return float("inf")
+        fb = self._fallback()
+        return min(fb.cooling(p, m) for p in names for m in self._models_of(p))
+
+    def _models_of(self, provider: str) -> list[str]:
+        """The models ask() tries for one provider."""
+        if provider == "groq":
+            first = getattr(self, "groq_model", getattr(Config, "GROQ_MODEL", "openai/gpt-oss-20b"))
+            return list(dict.fromkeys([first, *getattr(Config, "GROQ_FALLBACK_MODELS", ())]))
+        if provider == "gemini":
+            return [getattr(self, "_gemini_working_model", None) or getattr(
+                Config, "GEMINI_MODEL", getattr(self, "gemini_model_name", "gemini-flash-latest"))]
+        return [Config.get_model(provider)]
+
+    def _local_wait(self, short: bool, active: str) -> float:
+        """Seconds to wait for the local model. The short limit only makes sense when an online model can take over:
+        without one it threw away an answer that was nearly ready and asked for it again (seen live)."""
+        full = float(getattr(Config, "LOCAL_LLM_TIMEOUT", 30.0))
+        if short and active != "ollama" and self._cloud_providers() and is_online():
+            return float(getattr(Config, "LOCAL_JSON_TIMEOUT", 6.0))
+        return full
+
     def _ask_local_engine(self, prompt: str, sys_p: str, max_tokens: int | None, history=None, timeout: float | None = None) -> str | None:
         """Ask the local Ollama engine through the inference registry.
 
@@ -1129,6 +1335,7 @@ class Brain:
             )
             if result.text and result.text.strip():
                 logger.info("[Local] Answered with %s", result.model)
+                _SOURCE.local = True
                 return result.text
         except Exception as e:
             logging.debug("[core/brain.py:local] Swallowed exception: %s: %s", type(e).__name__, e)

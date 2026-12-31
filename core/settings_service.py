@@ -41,7 +41,7 @@ BEHAVIOR = (
      "help": "Try the cheapest capable model first and escalate only if needed."},
     {"env": "FLEXIE_LOCAL_FIRST", "attr": "LOCAL_FIRST", "type": "bool",
      "group": "Routing", "label": "Prefer local model", "live": True,
-     "help": "Use the local (Ollama) model first when it is available."},
+     "help": "Off: the local (Ollama) model answers only when every online model is at its limit or there is no internet. On: it answers first."},
     {"env": "FLEXIE_LEARN_PREFERENCES", "attr": "LEARN_PREFERENCES", "type": "bool",
      "group": "Memory", "label": "Learn my preferences", "live": True,
      "help": "Remember lasting preferences you state (\"I prefer short answers\", \"call me Sam\"). See and delete them under Settings > Memory."},
@@ -61,11 +61,12 @@ _BEHAVIOR_BY_ENV = {b["env"]: b for b in BEHAVIOR}
 def _more_keys(pid: str) -> list[tuple[int, str]]:
     """The second, third... key of a provider (core/key_router.py)."""
     from core import key_router
-    return [(n, k) for n, _s, k in key_router.slots(pid) if n > 1] if pid in key_router.DEFAULT_ORDER else []
+    return [(n, k) for n, _s, k in key_router.slots(pid) if n > 1] if pid in SUPPORTED_PROVIDERS else []
 
 
 def snapshot() -> dict:
     """Settings the dashboard may display (masked, never raw keys)."""
+    from core import feature_ai
     masked = Config.get_all_keys_masked()
     providers = []
     for pid, meta in SUPPORTED_PROVIDERS.items():
@@ -74,16 +75,22 @@ def snapshot() -> dict:
         models = list(meta.get("models", []))
         if current and current not in models:
             models.insert(0, current)
+        burl = Config.get_base_url(pid) if meta.get("base_url_env") else meta.get("base_url")
         providers.append({
             "id": pid, "label": meta["label"], "env": meta["env"], "help": meta.get("help", ""),
-            "placeholder": meta.get("placeholder", ""), "has_key": bool(info.get("has_key")),
-            "hint": info.get("masked", ""), "more_keys": [{"n": n, "hint": _mask_key(k)} for n, k in _more_keys(pid)], "model": current, "models": models,
+            "placeholder": meta.get("placeholder", ""), "prefix": meta.get("prefix", ""),
+            "free_tier": bool(meta.get("free_tier")),
+            "base_url_env": meta.get("base_url_env", ""), "base_url": burl or "",
+            "has_key": bool(info.get("has_key")), "hint": info.get("masked", ""),
+            "more_keys": [{"n": n, "hint": _mask_key(k)} for n, k in _more_keys(pid)],
+            "model": current, "models": models,
         })
     return {
         "active": getattr(Config, "ACTIVE_PROVIDER", "auto") or "auto",
         "active_choices": list(ACTIVE_CHOICES),
         "providers": providers,
         "ollama": {"url": Config.OLLAMA_URL, "model": Config.OLLAMA_MODEL},
+        "feature_ai": feature_ai.snapshot(),
         "behavior": [{k: v for k, v in b.items() if k != "attr"} | {"value": _current(b)} for b in BEHAVIOR],
         "orb": {"style": orb_style(), "choices": list(ORB_STYLES)},
         "modes": list(Config.MODES),
@@ -141,6 +148,8 @@ def apply(payload: dict) -> tuple[int, list[str]]:
     updates: dict[str, str] = {}
     if not isinstance(payload, dict):
         return 0, ["settings payload must be an object"]
+    new_slot: dict[str, int] = {}               # provider -> number of the key saved by this very request
+    key_trouble: set[str] = set()               # its key was not accepted: nothing may be assigned to it
 
     keys = payload.get("keys") or {}
     if isinstance(keys, dict):
@@ -152,29 +161,64 @@ def apply(payload: dict) -> tuple[int, list[str]]:
                 continue  # empty = keep the saved key
             elif not _KEY_RE.match(value.strip()):
                 problems.append(f"{pid}: key has an invalid format")
+                key_trouble.add(str(pid).lower())
             else:
                 updates[meta["env"]] = value.strip()
+                new_slot[str(pid).lower()] = 1
 
-    from core import key_router
+    from core import feature_ai, key_router
     more = payload.get("add_keys") or {}                    # {"groq": key}: one more key beside the saved ones
     for pid, value in (more.items() if isinstance(more, dict) else ()):
         pid = str(pid).lower()
-        if pid not in key_router.DEFAULT_ORDER:
+        if pid not in SUPPORTED_PROVIDERS:
             problems.append(f"unknown provider: {pid[:30]}")
         elif not isinstance(value, str) or not _KEY_RE.match(value.strip()) or re.search(r"[,;]", value):
             problems.append(f"{pid}: key has an invalid format")
+            key_trouble.add(pid)
         else:
             new = key_router.adding(pid, value.strip())
             updates.update(new)
             if not new:
                 problems.append(f"{pid}: that key is already saved")
+            same = next((n for n, _s, k in key_router.slots(pid) if k == value.strip()), None)
+            for setting in new:
+                tail = setting.rpartition("_")[2]
+                new_slot[pid] = int(tail) if tail.isdigit() else 1
+            if same:
+                new_slot[pid] = same
+            elif not new:
+                key_trouble.add(pid)                        # no room left
+
+    base_urls = payload.get("base_urls") or {}
+    if isinstance(base_urls, dict):
+        for pid, raw_url in base_urls.items():
+            meta = SUPPORTED_PROVIDERS.get(str(pid).lower())
+            benv = meta.get("base_url_env") if meta else None
+            if not benv:
+                problems.append(f"{pid}: does not support a custom base URL")
+                continue
+            val = str(raw_url or "").strip()
+            if not val:
+                if os.getenv(benv, ""):
+                    updates[benv] = ""
+                continue
+            parsed = urlparse(val)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or len(val) > MAX_URL or re.search(r"[\s\x00-\x1f\"'`$\\]", val):
+                problems.append(f"{pid}: base URL must be a plain http(s) address")
+            elif val != (os.getenv(benv, "") or ""):
+                old = urlparse(Config.get_base_url(str(pid).lower()) or "")
+                moved = bool(old.hostname) and (old.scheme, old.netloc) != (parsed.scheme, parsed.netloc)
+                if moved and key_router.slots(str(pid).lower()) and str(pid).lower() not in new_slot:
+                    problems.append(f"{pid}: to change the address, enter the API key again (saved keys stay with their address)")
+                else:
+                    updates[benv] = val
 
     remove = payload.get("remove") or []                    # ["groq", "groq:2"]: forget all keys of a provider, or only one
     if isinstance(remove, list):
         for pid in remove:
             pid, _, number = str(pid).lower().partition(":")
             meta = SUPPORTED_PROVIDERS.get(pid)
-            if meta is not None and pid in key_router.DEFAULT_ORDER:
+            if meta is not None and pid in SUPPORTED_PROVIDERS:
                 updates.update(key_router.removing(pid, int(number) if number.isdigit() else 0 if not number else -1))
                 if number:
                     continue
@@ -245,13 +289,45 @@ def apply(payload: dict) -> tuple[int, list[str]]:
         elif style != orb_style():
             updates["FLEXIE_ORB_STYLE"] = style
 
+    feature_changes = 0
+    f_routes = payload.get("feature_routes") or {}
+    if isinstance(f_routes, dict):
+        for fid, cfg in f_routes.items():
+            if not isinstance(cfg, dict):
+                continue
+            r_pid = str(cfg.get("provider", "")).lower().strip()
+            r_mod = str(cfg.get("model", "")).strip()
+            if r_pid in key_trouble:
+                problems.append(f"{fid}: not assigned, because the key was not saved")
+                continue
+            try:
+                r_slot = new_slot.get(r_pid) or int(cfg.get("key_slot") or 1)
+            except (TypeError, ValueError):
+                problems.append(f"{fid}: the key number must be a number")
+                continue
+            r_strict = bool(cfg.get("strict", False))
+            if r_mod and not _MODEL_RE.match(r_mod):
+                problems.append(f"{fid}: model name has an invalid format")
+                continue
+            ok, err = feature_ai.set_route(str(fid), r_pid, r_mod, r_slot, r_strict)
+            if ok:
+                feature_changes += 1
+            else:
+                problems.append(f"{fid}: {err}")
+
+    f_del = payload.get("remove_feature_routes") or []
+    if isinstance(f_del, list):
+        for fid in f_del:
+            if feature_ai.delete_route(str(fid)):
+                feature_changes += 1
+
     if not updates:
-        return 0, problems
+        return feature_changes, problems
     if not Config.set_many_keys(updates):
-        return 0, problems + ["could not write the .env file (check permissions)"]
+        return feature_changes, problems + ["could not write the .env file (check permissions)"]
     for attr, value in live.items():          # live apply: the next request already sees the new value
         setattr(Config, attr, value)
-    return len(updates), problems
+    return len(updates) + feature_changes, problems
 
 
 # --------------------------------------------------------------------------------------- Ollama connection check
@@ -316,29 +392,80 @@ def check_ollama(url: str | None = None, timeout: float = 4.0) -> dict:
 
 
 # --------------------------------------------------------------------------------------- AI provider test
-def test_provider(brain, pid: str, timeout_note: float = 20.0) -> dict:
+def check_provider_models(pid: str, api_key: str | None = None, base_url: str | None = None, key_slot: int = 1) -> dict:
+    """Validate an API key against ``pid`` and list available models cleanly."""
+    from core.llm_providers import fetch_provider_models
+    return fetch_provider_models(pid, api_key=api_key, base_url=base_url, key_slot=key_slot)
+
+
+def test_provider(brain, pid: str, timeout_note: float = 20.0, model: str | None = None,
+                  key_slot: int | None = None, api_key: str | None = None, base_url: str | None = None) -> dict:
     """One tiny real request to ONE provider (no fallback), timed. {"id", "ok", "ms", "model", "error", "status"}.
     status: connected | not_configured | failed. The key itself is never returned or logged."""
+    import copy as _copy
     import time as _time
+
+    from core import key_router
 
     pid = str(pid or "").lower().strip()
     out = {"id": pid, "ok": False, "ms": None, "model": "", "error": "", "status": "failed"}
+    if pid == "ollama":
+        t0 = _time.monotonic()
+        res = check_ollama(base_url)
+        out["ms"] = round((_time.monotonic() - t0) * 1000)
+        out["model"] = str(model or Config.OLLAMA_MODEL)
+        out["ok"] = bool(res.get("ok"))
+        out["status"] = "connected" if out["ok"] else "failed"
+        out["error"] = res.get("error", "")
+        return out
     meta = SUPPORTED_PROVIDERS.get(pid)
     if meta is None:
         out["error"] = "unknown provider"
         return out
-    out["model"] = Config.get_model(pid) or ""
-    if not os.getenv(meta["env"], ""):
+    chosen_model = (model or "").strip() or (Config.get_model(pid) or meta.get("default_model", ""))
+    out["model"] = chosen_model
+    from core.llm_providers import NEW_ADDRESS, own_address, reply_options
+    if not (api_key or "").strip() and not own_address(pid, base_url):
+        out["error"] = NEW_ADDRESS
+        return out
+    raw_key = (api_key or "").strip() or (key_router.slot_key(pid, int(key_slot or 1)) or os.getenv(meta["env"], "") or "")
+    if not raw_key:
         out.update(status="not_configured", error="No API key saved.")
         return out
     pm = getattr(brain, "provider_manager", None)
-    prov = pm._by_name(pid) if pm is not None and hasattr(pm, "_by_name") else None
-    if prov is None:
+    base_prov = pm._by_name(pid) if pm is not None and hasattr(pm, "_by_name") else None
+    if pm is None or base_prov is None:
         out["error"] = "Flexie has no client for this provider yet. Save the key, then test again."
         return out
+    prov = base_prov
+    if getattr(prov, "model", chosen_model) != chosen_model:
+        prov = _copy.copy(base_prov)            # the shared one keeps its own model
+        prov.model = chosen_model
     t0 = _time.monotonic()
     try:
-        reply = pm._call_provider(prov, "Reply with the single word: OK", None, None, max_tokens=256)
+        if api_key or key_slot or base_url:
+            if pid == "gemini":
+                from core.llm_providers import GEMINI_MIN_TIMEOUT, build_gemini_client, gemini_generate
+                cli = build_gemini_client(raw_key, timeout=max(float(prov.timeout), GEMINI_MIN_TIMEOUT))
+                resp = gemini_generate(cli, chosen_model, "Reply with the single word: OK", None, 64)
+                reply = getattr(resp, "text", "") or ""
+            elif pid == "anthropic":
+                import anthropic
+                resp = anthropic.Anthropic(api_key=raw_key, max_retries=0, timeout=prov.timeout).messages.create(
+                    model=chosen_model, max_tokens=16, messages=[{"role": "user", "content": "Reply with the single word: OK"}])
+                reply = "".join(b.text for b in resp.content if hasattr(b, "text"))
+            else:
+                from openai import OpenAI
+                resolved_base = (base_url or "").strip() or Config.get_base_url(pid)
+                kw = {"api_key": raw_key, "max_retries": 0, "timeout": prov.timeout}
+                if resolved_base:
+                    kw["base_url"] = resolved_base
+                resp = OpenAI(**kw).chat.completions.create(
+                    model=chosen_model, messages=[{"role": "user", "content": "Reply with the single word: OK"}],
+                    **reply_options(pid, chosen_model, 256))
+                reply = resp.choices[0].message.content or ""
+        else:
+            reply = pm._call_provider(prov, "Reply with the single word: OK", None, None, max_tokens=256)
     except Exception as e:  # noqa: BLE001
         from core.security.credential_stripper import strip as _strip
         out["ms"] = round((_time.monotonic() - t0) * 1000)

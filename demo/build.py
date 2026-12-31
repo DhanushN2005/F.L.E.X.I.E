@@ -58,6 +58,7 @@ def render() -> str:
     html = _once(html, '<button role="menuitem" id="uClassic">Open classic dashboard</button>', '<button role="menuitem" id="uClassic">About Flexie</button>')
     html = _once(html, "location.href = '/classic';", "location.href = 'index.html';")
     html = re.sub(r'<a class="btn" href="/classic"([^>]*)>Open classic dashboard</a>', r'<a class="btn" href="index.html">About Flexie</a>', html)
+    html = re.sub(r'<a class="btn sm pri" href="/ai-providers">.*?</a>', "", html)       # that page needs a running Flexie
     if "/classic" in html.replace("'Open mail in the classic dashboard'", ""):
         raise SystemExit("build.py: a /classic link is left in the demo")
     # a public demo must not carry the real owner's name: neutral sample identity and sample memory

@@ -63,22 +63,34 @@ def _vault_secret(name: str) -> str:
 VAULT_KEYS_LOADED = _load_vault_keys()
 
 SUPPORTED_PROVIDERS = {
-    "groq":      {"env": "GROQ_API_KEY",      "model_env": "GROQ_MODEL",      "label": "Groq",              "placeholder": "gsk_...", "help": "console.groq.com/keys", "prefix": "gsk_", "default_model": "qwen/qwen3.8-27b",
-                 "models": ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "allam-2-7b"]},
-    "gemini":    {"env": "GEMINI_API_KEY",    "model_env": "GEMINI_MODEL",    "label": "Google Gemini",     "placeholder": "AIza...", "help": "aistudio.google.com/app/apikey", "prefix": "AIza", "default_model": "gemini-flash-latest",
-                 "models": ["gemini-flash-latest", "gemini-3.8-flash", "gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash", "gemini-1.5-flash-8b", "gemini-1.5-pro"]},
-    "openai":    {"env": "OPENAI_API_KEY",    "model_env": "OPENAI_MODEL",    "label": "OpenAI (GPT)",      "placeholder": "sk-...", "help": "platform.openai.com/api-keys", "prefix": "sk-", "default_model": "gpt-4o-mini",
-                 "models": ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-5-mini", "gpt-5", "gpt-4-turbo", "o1-mini", "o3-mini"]},
-    "deepseek":  {"env": "DEEPSEEK_API_KEY",  "model_env": "DEEPSEEK_MODEL",  "label": "DeepSeek",          "placeholder": "sk-...", "help": "platform.deepseek.com/api_keys", "prefix": "sk-", "default_model": "deepseek-chat",
-                 "models": ["deepseek-chat", "deepseek-reasoner"]},
-    "anthropic": {"env": "ANTHROPIC_API_KEY", "model_env": "ANTHROPIC_MODEL", "label": "Anthropic Claude",  "placeholder": "sk-ant-...", "help": "console.anthropic.com/settings/keys", "prefix": "sk-ant-", "default_model": "claude-haiku-5-5",
-                 "models": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-4-20250514"]},
-    "mistral":   {"env": "MISTRAL_API_KEY",   "model_env": "MISTRAL_MODEL",   "label": "Mistral AI",        "placeholder": "xxx...", "help": "console.mistral.ai/api-keys", "prefix": "", "default_model": "mistral-small-latest",
-                 "models": ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest", "open-mistral-7b", "open-mixtral-8x7b"]},
-    "cohere":    {"env": "COHERE_API_KEY",    "model_env": "COHERE_MODEL",    "label": "Cohere",            "placeholder": "xxx...", "help": "dashboard.cohere.com/api-keys", "prefix": "", "default_model": "command-r-plus",
-                 "models": ["command-r-plus", "command-r", "embed-english-v3.0"]},
-    "together":  {"env": "TOGETHER_API_KEY",  "model_env": "TOGETHER_MODEL",  "label": "Together AI",       "placeholder": "xxx...", "help": "api.together.xyz/settings/api-keys", "prefix": "", "default_model": "meta-llama/Llama-3-8b-chat-hf",
-                 "models": ["meta-llama/Llama-3-8b-chat-hf", "meta-llama/Llama-3-70b-chat-hf", "mistralai/Mixtral-8x7B-Instruct-v0.1"]},
+    "groq":      {"env": "GROQ_API_KEY",       "model_env": "GROQ_MODEL",       "label": "Groq (Free Fast)", "placeholder": "gsk_...", "help": "console.groq.com/keys", "prefix": "gsk_", "base_url": "https://api.groq.com/openai/v1", "free_tier": True, "default_model": "qwen/qwen3.8-27b",
+                  "models": ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "allam-2-7b"]},
+    "gemini":    {"env": "GEMINI_API_KEY",     "model_env": "GEMINI_MODEL",     "label": "Google Gemini (Free Vision)", "placeholder": "AIza...", "help": "aistudio.google.com/app/apikey", "prefix": "AIza", "base_url": None, "free_tier": True, "default_model": "gemini-flash-latest",
+                  "models": ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-pro-latest"]},
+    "openrouter":{"env": "OPENROUTER_API_KEY", "model_env": "OPENROUTER_MODEL", "label": "OpenRouter (Free Models)", "placeholder": "sk-or-...", "help": "openrouter.ai/keys", "prefix": "sk-or-", "base_url": "https://openrouter.ai/api/v1", "free_tier": True, "default_model": "google/gemma-4-31b-it:free",
+                  "models": ["google/gemma-4-31b-it:free", "z-ai/glm-5.3:free", "nvidia/nemotron-3.5-super-vl:free", "nvidia/nemotron-3.5-lightning:free", "google/gemma-4-26b-a4b-it:free"]},
+    "cloudflare":{"env": "CLOUDFLARE_API_KEY", "model_env": "CLOUDFLARE_MODEL", "label": "Cloudflare Workers AI (Free 10k/d)", "placeholder": "cf_token...", "help": "dash.cloudflare.com/profile/api-tokens", "prefix": "", "base_url_env": "CLOUDFLARE_BASE_URL", "base_url": "", "free_tier": True, "default_model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+                  "models": ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/qwen/qwen3.8-27b", "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash", "@cf/qwen/qwen2.5-coder-32b-instruct"]},
+    "nvidia":    {"env": "NVIDIA_API_KEY",     "model_env": "NVIDIA_MODEL",     "label": "NVIDIA NIM (Free Dev)", "placeholder": "nvapi-...", "help": "build.nvidia.com/explore/discover", "prefix": "nvapi-", "base_url": "https://integrate.api.nvidia.com/v1", "free_tier": True, "default_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                  "models": ["nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-super-vl-120b-a12b", "nvidia/nemotron-3-ultra-550b-a55b", "qwen/qwen4-35b-a3b"]},
+    "cerebras":  {"env": "CEREBRAS_API_KEY",   "model_env": "CEREBRAS_MODEL",   "label": "Cerebras (Fast Trial)", "placeholder": "csk-...", "help": "cloud.cerebras.ai", "prefix": "csk-", "base_url": "https://api.cerebras.ai/v1", "free_tier": True, "default_model": "gpt-oss-120b",
+                  "models": ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"]},
+    "sambanova": {"env": "SAMBANOVA_API_KEY",  "model_env": "SAMBANOVA_MODEL",  "label": "SambaNova Cloud", "placeholder": "sn-...", "help": "cloud.sambanova.ai/apis", "prefix": "", "base_url": "https://api.sambanova.ai/v1", "free_tier": True, "default_model": "gpt-oss-120b",
+                  "models": ["gpt-oss-120b", "gemma-4-31B-it", "GLM-5.3", "MiniMax-M3.1-Flash"]},
+    "openai":    {"env": "OPENAI_API_KEY",     "model_env": "OPENAI_MODEL",     "label": "OpenAI (GPT)",      "placeholder": "sk-...", "help": "platform.openai.com/api-keys", "prefix": "sk-", "base_url": None, "free_tier": False, "default_model": "gpt-4o-mini",
+                  "models": ["gpt-4o-mini", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-5.4-mini", "gpt-4.1-mini", "gpt-4o"]},
+    "deepseek":  {"env": "DEEPSEEK_API_KEY",   "model_env": "DEEPSEEK_MODEL",   "label": "DeepSeek",          "placeholder": "sk-...", "help": "platform.deepseek.com/api_keys", "prefix": "sk-", "base_url": "https://api.deepseek.com", "free_tier": False, "default_model": "deepseek-flash",
+                  "models": ["deepseek-flash", "deepseek-v4-pro"]},
+    "anthropic": {"env": "ANTHROPIC_API_KEY",  "model_env": "ANTHROPIC_MODEL",  "label": "Anthropic Claude",  "placeholder": "sk-ant-...", "help": "console.anthropic.com/settings/keys", "prefix": "sk-ant-", "base_url": None, "free_tier": False, "default_model": "claude-haiku-5-5",
+                  "models": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"]},
+    "mistral":   {"env": "MISTRAL_API_KEY",    "model_env": "MISTRAL_MODEL",    "label": "Mistral AI",        "placeholder": "xxx...", "help": "console.mistral.ai/api-keys", "prefix": "", "base_url": "https://api.mistral.ai/v1", "free_tier": False, "default_model": "mistral-small-latest",
+                  "models": ["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest", "ministral-8b-latest", "codestral-latest"]},
+    "cohere":    {"env": "COHERE_API_KEY",     "model_env": "COHERE_MODEL",     "label": "Cohere (Trial)",    "placeholder": "xxx...", "help": "dashboard.cohere.com/api-keys", "prefix": "", "base_url": "https://api.cohere.com/compatibility/v1", "free_tier": True, "default_model": "command-a-03-2025",
+                  "models": ["command-a-03-2025", "command-a-plus-05-2026", "command-r-08-2024", "command-r7b-12-2024"]},
+    "together":  {"env": "TOGETHER_API_KEY",   "model_env": "TOGETHER_MODEL",   "label": "Together AI",       "placeholder": "xxx...", "help": "api.together.xyz/settings/api-keys", "prefix": "", "base_url": "https://api.together.xyz/v1", "free_tier": False, "default_model": "zai-org/GLM-5.3-Flash",
+                  "models": ["zai-org/GLM-5.3-Flash", "deepseek-ai/DeepSeek-V4.1-Flash", "Qwen/Qwen3.5-9B", "zai-org/GLM-5.3"]},
+    "custom":    {"env": "CUSTOM_AI_API_KEY",  "model_env": "CUSTOM_AI_MODEL",  "label": "Custom OpenAI-Compatible", "placeholder": "sk-custom...", "help": "", "prefix": "", "base_url_env": "CUSTOM_AI_BASE_URL", "base_url": "", "free_tier": True, "default_model": "gpt-4o-mini",
+                  "models": ["gpt-4o-mini"]},
 }
 
 # Self-knowledge: Flexie's honest picture of its own capabilities. Injected
@@ -151,6 +163,7 @@ _KNOWN_ENV_KEYS = {
     "FLEXIE_JOB_SMOKE_WAIT", "FLEXIE_JOB_VOICE_CLARIFY_TIMEOUT",
     "FLEXIE_JOB_BRIDGE_API_KEY", "FLEXIE_JOB_DEFAULT_STACK",
     "FLEXIE_GIT_USER_NAME", "FLEXIE_GIT_USER_EMAIL",
+    "CLOUDFLARE_BASE_URL", "CLOUDFLARE_ACCOUNT_ID", "CUSTOM_AI_BASE_URL",
 }
 _ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _CUSTOM_KEY_RES = (
@@ -327,7 +340,7 @@ class Config:
     OPENAI_BRIDGE_ENABLED = _env_bool("FLEXIE_OPENAI_BRIDGE_ENABLED", False)
     OPENAI_BRIDGE_PORT = _env_number("FLEXIE_OPENAI_BRIDGE_PORT", 9899, int)
     CHEAP_FIRST_ENABLED = _env_bool("FLEXIE_CHEAP_FIRST_ENABLED", True)
-    LOCAL_FIRST = _env_bool("FLEXIE_LOCAL_FIRST", True)
+    LOCAL_FIRST = _env_bool("FLEXIE_LOCAL_FIRST", False)     # online first; the local model only when all are used up
     LEARNING_MODE = os.environ.get("FLEXIE_LEARNING", "shadow").strip().lower()   # off | shadow | on: corrections, skills, reflections (core/learning)
     LEARN_PREFERENCES = _env_bool("FLEXIE_LEARN_PREFERENCES", True)   # learn long-term preferences from what you say (core/preferences.py)
     # Max seconds one turn waits for vector (Chroma + Ollama embedding) recall. Past it the turn
@@ -364,6 +377,15 @@ class Config:
     MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
     COHERE_API_KEY = os.getenv("COHERE_API_KEY")
     TOGETHER_API_KEY = os.getenv("TOGETHER_API_KEY")
+    OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+    CLOUDFLARE_API_KEY = os.getenv("CLOUDFLARE_API_KEY")
+    CLOUDFLARE_BASE_URL = os.getenv("CLOUDFLARE_BASE_URL", "")
+    CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
+    NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+    CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY")
+    SAMBANOVA_API_KEY = os.getenv("SAMBANOVA_API_KEY")
+    CUSTOM_AI_API_KEY = os.getenv("CUSTOM_AI_API_KEY")
+    CUSTOM_AI_BASE_URL = os.getenv("CUSTOM_AI_BASE_URL", "")
     # Per-provider models (hot-reloadable via set_model)
     GROQ_MODEL      = os.getenv("GROQ_MODEL", SUPPORTED_PROVIDERS["groq"]["default_model"])
     # Tried in order when the main Groq model is rate-limited or errors (limits are per model)
@@ -378,6 +400,12 @@ class Config:
     MISTRAL_MODEL   = os.getenv("MISTRAL_MODEL", SUPPORTED_PROVIDERS["mistral"]["default_model"])
     COHERE_MODEL    = os.getenv("COHERE_MODEL", SUPPORTED_PROVIDERS["cohere"]["default_model"])
     TOGETHER_MODEL  = os.getenv("TOGETHER_MODEL", SUPPORTED_PROVIDERS["together"]["default_model"])
+    OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", SUPPORTED_PROVIDERS["openrouter"]["default_model"])
+    CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_MODEL", SUPPORTED_PROVIDERS["cloudflare"]["default_model"])
+    NVIDIA_MODEL     = os.getenv("NVIDIA_MODEL", SUPPORTED_PROVIDERS["nvidia"]["default_model"])
+    CEREBRAS_MODEL   = os.getenv("CEREBRAS_MODEL", SUPPORTED_PROVIDERS["cerebras"]["default_model"])
+    SAMBANOVA_MODEL  = os.getenv("SAMBANOVA_MODEL", SUPPORTED_PROVIDERS["sambanova"]["default_model"])
+    CUSTOM_AI_MODEL  = os.getenv("CUSTOM_AI_MODEL", SUPPORTED_PROVIDERS["custom"]["default_model"])
     ACTIVE_PROVIDER = os.getenv("ACTIVE_PROVIDER", "auto")  # auto | groq | openai | deepseek | gemini | anthropic | mistral | ollama
     DEFAULT_MODE   = os.getenv("FLEXIE_MODE", "professional")
     OLLAMA_URL     = os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate")
@@ -455,6 +483,22 @@ class Config:
         if not model:
             return False
         return _write_env_file({env_key: model})
+
+    @classmethod
+    def get_base_url(cls, provider: str) -> str | None:
+        meta = SUPPORTED_PROVIDERS.get((provider or "").lower())
+        if not meta:
+            return None
+        benv = meta.get("base_url_env")
+        if benv:
+            val = (os.getenv(benv, "") or getattr(cls, benv, "") or "").strip()
+            if val:
+                return val
+            if provider.lower() == "cloudflare":
+                acct = (os.getenv("CLOUDFLARE_ACCOUNT_ID", "") or getattr(cls, "CLOUDFLARE_ACCOUNT_ID", "") or "").strip()
+                if acct:
+                    return f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1"
+        return meta.get("base_url") or None
 
     @classmethod
     def get_available_models(cls, provider: str) -> list:

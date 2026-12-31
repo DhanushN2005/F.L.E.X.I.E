@@ -194,6 +194,31 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = None
 
 
+class AICheckModelsRequest(BaseModel):
+    provider: str = Field(max_length=32)
+    api_key: str | None = Field(default=None, max_length=512)
+    base_url: str | None = Field(default=None, max_length=300)
+    key_slot: int = Field(default=1, ge=1, le=20)
+
+
+class AITestRequest(BaseModel):
+    provider: str = Field(max_length=32)
+    model: str | None = Field(default=None, max_length=128)
+    api_key: str | None = Field(default=None, max_length=512)
+    base_url: str | None = Field(default=None, max_length=300)
+    key_slot: int = Field(default=1, ge=1, le=20)
+
+
+class FeatureAssignRequest(BaseModel):
+    feature: str = Field(max_length=64)
+    provider: str = Field(max_length=32)
+    model: str = Field(default="", max_length=128)
+    key_slot: int = Field(default=1, ge=1, le=20)
+    api_key: str | None = Field(default=None, max_length=512)
+    base_url: str | None = Field(default=None, max_length=300)
+    strict: bool = False
+
+
 class PageAssistRequest(BaseModel):
     query: str = Field(max_length=4000)
     url: str | None = Field(default=None, max_length=2048)
@@ -224,7 +249,7 @@ def create_app(orch: Any = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=sorted(allowed_origins),
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -548,6 +573,93 @@ def create_app(orch: Any = None) -> FastAPI:
         return {"result": _email(orch).move_to_folder(payload.email_id, payload.folder)}
 
     # ─────────────────────────────────────────────────────────────────────
+
+    @app.get("/api/flexie/ai/providers", dependencies=[Depends(verify_token)])
+    def ai_providers_snapshot():
+        from core.settings_service import snapshot
+        return snapshot()
+
+    @app.post("/api/flexie/ai/check-models", dependencies=[Depends(verify_token)])
+    def ai_check_models(payload: AICheckModelsRequest):
+        from core.settings_service import check_provider_models
+        return check_provider_models(
+            payload.provider,
+            api_key=payload.api_key,
+            base_url=payload.base_url,
+            key_slot=payload.key_slot,
+        )
+
+    @app.post("/api/flexie/ai/test", dependencies=[Depends(verify_token)])
+    def ai_test_provider(payload: AITestRequest):
+        from core.settings_service import test_provider
+        brain = getattr(orch, "brain", None) or _get_shared_brain()
+        return test_provider(
+            brain,
+            payload.provider,
+            model=payload.model,
+            key_slot=payload.key_slot,
+            api_key=payload.api_key,
+            base_url=payload.base_url,
+        )
+
+    @app.post("/api/flexie/ai/save", dependencies=[Depends(verify_token)])
+    def ai_save_settings(payload: dict[str, Any]):
+        from core.settings_service import apply as _apply_settings
+        from core.settings_service import snapshot
+        changed, problems = _apply_settings(payload)
+        if changed:
+            brain = getattr(orch, "brain", None)
+            if brain is not None and hasattr(brain, "reload_providers"):
+                brain.reload_providers()
+        return {"changed": changed, "problems": problems, "snapshot": snapshot()}
+
+    @app.post("/api/flexie/ai/assign", dependencies=[Depends(verify_token)])
+    def ai_assign_feature(payload: FeatureAssignRequest):
+        from core import feature_ai, key_router
+        from core.settings_service import apply as _apply_settings
+        from core.settings_service import snapshot
+        extra_updates: dict[str, Any] = {}
+        assigned_slot = payload.key_slot
+        if payload.api_key and payload.api_key.strip():
+            # Save the provided key into the next free slot (or slot 1 if none saved)
+            existing_slots = key_router.slots(payload.provider.lower()) if payload.provider.lower() != "ollama" else []
+            matched = next((n for n, _s, k in existing_slots if k == payload.api_key.strip()), None)
+            if matched is not None:
+                assigned_slot = matched
+            elif not existing_slots:
+                extra_updates["keys"] = {payload.provider: payload.api_key.strip()}
+                assigned_slot = 1
+            else:
+                extra_updates["add_keys"] = {payload.provider: payload.api_key.strip()}
+                assigned_slot = max((n for n, _s, _k in existing_slots), default=1) + 1
+        if payload.base_url and payload.base_url.strip():
+            extra_updates["base_urls"] = {payload.provider: payload.base_url.strip()}
+        extra_updates["feature_routes"] = {
+            payload.feature: {
+                "provider": payload.provider,
+                "model": payload.model,
+                "key_slot": assigned_slot,
+                "strict": payload.strict,
+            }
+        }
+        changed, problems = _apply_settings(extra_updates)
+        saved = feature_ai.list_routes().get(payload.feature.strip().lower()) or {}
+        assigned_slot = saved.get("key_slot", assigned_slot)            # the number the key really got
+        if changed:
+            brain = getattr(orch, "brain", None)
+            if brain is not None and hasattr(brain, "reload_providers"):
+                brain.reload_providers()
+        return {"changed": changed, "problems": problems, "key_slot": assigned_slot, "feature_ai": feature_ai.snapshot(), "snapshot": snapshot()}
+
+    @app.post("/api/flexie/ai/unassign", dependencies=[Depends(verify_token)])
+    @app.delete("/api/flexie/ai/assign/{feature}", dependencies=[Depends(verify_token)])
+    def ai_unassign_feature(feature: str = "", payload: dict[str, Any] | None = None):
+        from core import feature_ai
+        fid = (feature or (payload or {}).get("feature") or "").strip()
+        ok = feature_ai.delete_route(fid)
+        if ok and orch and getattr(orch, "brain", None):
+            orch.brain.invalidate_cache()
+        return {"removed": ok, "feature_ai": feature_ai.snapshot()}
 
     @app.get("/api/flexie/events", dependencies=[Depends(verify_token)])
     async def event_stream(request: Request) -> StreamingResponse:
