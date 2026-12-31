@@ -44,8 +44,9 @@ def test_each_kind_is_reported_with_its_question():
 
 
 def test_expired_questions_are_not_reported():
-    o = _orch(controller=_ctl(ago=999), mail_draft={"to": "a@b.com", "since": 0.0},
-              agent_pending={"transcript": [], "since": 0.0}, _coding_agent_pending={"kind": "x", "since": 0.0})
+    old = time.monotonic() - 1e6                    # not 0.0: this clock starts with the computer, so 0 can be a minute ago
+    o = _orch(controller=_ctl(ago=999), mail_draft={"to": "a@b.com", "since": old},
+              agent_pending={"transcript": [], "since": old}, _coding_agent_pending={"kind": "x", "since": old})
     assert pending.active(o) == []
 
 
