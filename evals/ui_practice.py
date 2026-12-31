@@ -267,8 +267,9 @@ def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     os.environ["FLEXIE_UI_SCREEN"] = "off"               # never a picture of the screen
     if a.local:                                          # before the settings are read: no online key exists for this run
-        for name in [n for n in os.environ if re.fullmatch(r"[A-Z]+_API_KEY(_\d+)?", n)] + [
-                f"{p}_API_KEY" for p in ("GROQ", "GEMINI", "OPENAI", "DEEPSEEK", "MISTRAL", "ANTHROPIC")]:
+        for name in [n for n in os.environ if re.fullmatch(r"[A-Z_]+_API_KEY(_\d+)?", n)] + [
+                f"{p}_API_KEY{n}" for p in ("GROQ", "GEMINI", "OPENAI", "DEEPSEEK", "MISTRAL", "ANTHROPIC", "OPENROUTER", "CLOUDFLARE",
+                                          "NVIDIA", "CEREBRAS", "SAMBANOVA", "COHERE", "TOGETHER", "CUSTOM_AI") for n in ("", *(f"_{i}" for i in range(2, 21)))]:
             os.environ[name] = ""
         os.environ.update(ACTIVE_PROVIDER="ollama", FLEXIE_NO_VAULT="1", FLEXIE_AGENT_LOCAL_FIRST="1")
     from core.brain import Brain

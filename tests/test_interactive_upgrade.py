@@ -398,6 +398,9 @@ def test_short_replies_from_thinking_models_get_room():
     assert reply_options("groq", "llama-3.3-70b", 300) == {"max_tokens": 300} and reply_options("groq", "openai/gpt-oss-20b", None) == {}
     assert reply_options("openai", "gpt-4o-mini", 300) == {"max_tokens": 300}
     assert reply_options("openai", "gpt-6-luna", 2000) == {"max_completion_tokens": 2000}        # newer ones refuse max_tokens
+    assert reply_options("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", 200) == {
+        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}, "max_tokens": 200}
+    assert reply_options("nvidia", "google/gemma-3-12b-it", 200) == {"max_tokens": 200}
     assert reply_options("deepseek", "deepseek-flash", 300)["extra_body"] == {"thinking": {"type": "disabled"}}
 
 

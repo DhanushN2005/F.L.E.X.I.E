@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 
+AGAIN = "I already pressed"
 PRESSES = ("ui_press", "ui_click", "ui_select")
 CHECK_SYSTEM = ("You check whether a request was carried out in a window. You get the request, the actions already done and "
                 "the window as it is now. Do only what the request says; nothing extra is needed. Reply with JSON only: "
@@ -60,7 +61,7 @@ def question(tool: str, args: dict, snap, did: list, request: str) -> str:
     name = el.name or el.role
     if tool == "ui_press" and any(a["kind"] == "press" and (a["role"], a["name"], a["aid"]) ==
                                   (el.role, el.name, el.automation_id) for a in did):
-        return f"I already pressed '{name}'. Should I press it again?"
+        return f"{AGAIN} '{name}'. Should I press it again?"
     asked = request + " " + str(args.get("option", "")) if tool == "ui_select" else request
     mine = fit(el.name, asked)
     if tool == "ui_select" and mine == 0 and fit(str(args.get("option", "")), request):

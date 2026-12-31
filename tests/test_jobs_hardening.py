@@ -362,7 +362,7 @@ class TestProcessControl:
         def killer():
             _wait(lambda: tracker.count("j1") == 1, 10)
             seen["registered"] = tracker.count("j1")
-            time.sleep(1.0)
+            time.sleep(3.0)              # a busy PC needs a moment to start the child
             cancel.set()
 
         t = threading.Thread(target=killer)

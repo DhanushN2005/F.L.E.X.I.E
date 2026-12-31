@@ -199,6 +199,15 @@ def test_not_finished_while_a_fitting_button_is_unused():
     assert careful.still_open("set colour to blue and turn on newsletter", news, OPTIONS) == "Newsletter"
 
 
+def test_a_no_to_pressing_again_keeps_the_first_press(desk, monkeypatch):
+    monkeypatch.setattr(mode, "doubts", lambda o, t: [])
+    again = '{"tool": "ui_press", "args": {"id": 2}}'
+    b = Local(again, again, '{"final": "The user declined, so Ben was not removed."}', done=[False])
+    loop.run(desk, "take ben off the team", brain=b)
+    assert desk.pressed == [2] and "already pressed 'Remove Ben'" in desk.asked[0]
+    assert desk.said[-1] == "Okay, I left it at that. So far I pressed Remove Ben."
+
+
 def test_typed_text_alone_is_not_called_done(desk, monkeypatch):
     box = Snapshot("Library", "chrome.exe", 1, [el(1, "edit", "Search books")])
     monkeypatch.setattr(mode, "_snap", lambda o, fresh=False: box)

@@ -862,7 +862,7 @@ class Brain:
     def _local_first_enabled(self, active: str) -> bool:
         engine_pref = getattr(Config, "ENGINE", "auto")
         local_enabled = engine_pref == "ollama" or (
-            engine_pref == "auto" and getattr(Config, "LOCAL_FIRST", True)
+            engine_pref == "auto" and (active == "ollama" or getattr(Config, "LOCAL_FIRST", False))
         )
         return bool(local_enabled and active in ("auto", "ollama"))
 
@@ -1085,7 +1085,7 @@ class Brain:
                 if accept(text):
                     return text
 
-            if self.provider_manager:
+            if self.provider_manager and active != "ollama":        # it reads the setting on its own; "local only" is decided here
                 try:
                     resp, _pname = self.provider_manager.query(
                         prompt, system_override=sys_p, img_path=img_path, history=history,

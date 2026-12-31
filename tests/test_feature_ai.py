@@ -286,3 +286,17 @@ def test_default_models_are_in_their_own_list():
         assert meta["default_model"] in meta["models"], pid
     for p in LLMProviderManager.DEFAULT_PROVIDERS:
         assert p.model == SUPPORTED_PROVIDERS[p.name]["default_model"], p.name
+
+
+def test_local_only_never_reaches_the_backup_list_of_online_providers(monkeypatch):
+    """The provider list reads ACTIVE_PROVIDER from the environment; a mode that changes it only in memory must hold too."""
+    import core.brain as bm
+    b = _brain(monkeypatch, active="ollama")
+    b.vector_store = b.context_compiler = b.memory_manager = None
+    b.groq_client = object()
+    asked = []
+    b.provider_manager = SimpleNamespace(query=lambda *a, **k: asked.append(1) or ("online answer", "groq"), allow=lambda n: True, report=lambda *a: None)
+    monkeypatch.setattr(b, "_ask_local_engine", lambda *a, **k: "")
+    monkeypatch.setattr(bm.Brain, "_ddg_search", lambda self, p: "", raising=False)
+    assert b._local_first_enabled("ollama") and not b._local_first_enabled("auto")
+    assert "online answer" not in str(b._ask_impl("hi", None, "s", False, False, allow_search=False)) and asked == []

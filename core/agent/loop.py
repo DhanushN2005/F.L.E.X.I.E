@@ -646,14 +646,23 @@ def _tried_words(orch) -> str:
     return f"I {done}, but it did not work, so I stopped." if done else ""
 
 
-def _left_words(orch) -> str:
-    """Two suggestions were refused: what was done until here, and what the screen says against it."""
+def _still_open(orch, text: str) -> str:
+    try:
+        from core.ui import careful
+        from core.ui import mode as ui_mode
+        return careful.still_open(text, (orch.ui_mode or {}).get("did") or [], ui_mode._snap(orch))
+    except Exception:  # noqa: BLE001 - the window cannot be read: do not go on pressing
+        return ""
+
+
+def _left_words(orch, start: str = "Okay, I stopped there.") -> str:
+    """The user refused a suggestion: what was done until here, and what the screen says against it."""
     from core.ui import mode as ui_mode
     done = ui_mode.did_text(orch)
     if not done:
         return "Okay, I stopped. I didn't change anything."
     wrong = [f.why for f in ui_mode.doubts(orch, done) if f.hard]
-    return f"Okay, I stopped there. So far I {done}." + (f" But {wrong[0]}." if wrong else "")
+    return f"{start} So far I {done}." + (f" But {wrong[0]}." if wrong else "")
 
 
 def _loop_words(orch) -> str:
@@ -934,6 +943,13 @@ def _run(orch, text: str, tools, brain, transcript, max_steps: int, budget_secon
             if asks:
                 from core.ui import mode as ui_mode
                 if not ui_mode._confirm(orch, asks):
+                    if asks.startswith("I already pressed"):            # "no" to a second press: the first one stands
+                        if not _still_open(orch, text):
+                            _say(orch, _left_words(orch, "Okay, I left it at that."))
+                            return AgentResult(True, "done")
+                        transcript.append("OBSERVATION: that control was already pressed, and that press counts: it is done. "
+                                          "The user does not want it pressed a second time. Do only what is still missing.")
+                        continue
                     noes += 1
                     if noes < 2 and not _stopped(orch, epoch):          # one wrong idea does not end the task
                         transcript.append("OBSERVATION: error - not done: the user said no to that. Do not try it again. If "

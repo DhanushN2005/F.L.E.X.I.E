@@ -516,6 +516,8 @@ def reply_options(label: str, model: str, max_tokens: int | None) -> dict:
         return out
     if label in ("groq", "cerebras", "sambanova") and "gpt-oss" in model:
         return {"extra_body": {"reasoning_effort": "low"}, name: max_tokens + 300}
+    if label == "nvidia" and re.search(r"nemotron-3|qwen", model):     # seen live: 200 tokens of thinking, no answer
+        return {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}, **out}
     if label == "deepseek":
         return {"extra_body": {"thinking": {"type": "disabled"}}, **out}
     if newer:
