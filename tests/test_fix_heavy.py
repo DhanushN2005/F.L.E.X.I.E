@@ -1160,7 +1160,8 @@ def test_en15_challenge_resolved_continues(monkeypatch):
     eng.CAPTCHA_MAX_WAIT = 5
 
     def solve(_):
-        page.visible.clear()
+        if spoke:                      # the patch is global: a thread left by another test may call it before the check has looked
+            page.visible.clear()
     monkeypatch.setattr("engines.browser.time.sleep", solve)
     eng._check_captcha()
     assert any("resolved" in s for s in spoke)
